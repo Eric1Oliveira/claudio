@@ -2,12 +2,22 @@
 // Consumo: dados oficiais do Claude Code (eventos de limite e resultado das execuções do CLAUDIO)
 // + dados observados localmente nos transcripts (~/.claude/projects). Estimativas sempre rotuladas.
 
+const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { Worker } = require('worker_threads');
 const { nowIso, safeJson } = require('../util');
 
 const WINDOW_MS = 5 * 3600 * 1000;
+const ACCOUNT_URL = 'https://api.anthropic.com/api/oauth/usage';
+const ACCOUNT_FRESH_MS = 20 * 60000;
+
+function pickLimit(x) {
+  if (!x || typeof x.utilization !== 'number') return null;
+  const t = x.resets_at ? Date.parse(x.resets_at) : NaN;
+  return { pct: x.utilization / 100, resetsAt: Number.isFinite(t) ? new Date(t).toISOString() : null };
+}
+const stillOpen = (l) => l && (!l.resetsAt || Date.parse(l.resetsAt) > Date.now());
 
 class Usage {
   constructor(db, settings, economy, projects) {
@@ -40,6 +50,63 @@ class Usage {
       worker.on('exit', () => { if (this.scanning) finish(); });
     });
     return this.scanning;
+  }
+
+  // ---- Uso oficial da conta ----
+  // Mesmo pedido que o painel de uso do Claude Code faz, com o login que ele já guarda neste PC.
+  // O token é lido na hora, só vai para api.anthropic.com (sem seguir redirecionamento) e nunca é gravado.
+  refreshAccount() {
+    if (this.accountPending) return this.accountPending;
+    this.accountPending = this.fetchAccount().finally(() => { this.accountPending = null; });
+    return this.accountPending;
+  }
+
+  async fetchAccount() {
+    if (!this.settings.get('usage.accountOfficial')) { this.account = null; this.accountError = null; return null; }
+    let token;
+    try {
+      const dir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+      const o = JSON.parse(fs.readFileSync(path.join(dir, '.credentials.json'), 'utf8')).claudeAiOauth || {};
+      if (!o.accessToken || (o.expiresAt && o.expiresAt < Date.now())) { this.accountError = 'login'; return this.account; }
+      token = o.accessToken;
+    } catch { this.accountError = 'login'; return this.account; }
+    try {
+      const r = await fetch(ACCOUNT_URL, { headers: { Authorization: `Bearer ${token}`, 'anthropic-beta': 'oauth-2025-04-20' }, redirect: 'error', signal: AbortSignal.timeout(10000) });
+      if (!r.ok) { this.accountError = r.status === 401 || r.status === 403 ? 'login' : `http ${r.status}`; return this.account; }
+      const j = await r.json();
+      this.account = { at: nowIso(), session: pickLimit(j.five_hour), week: pickLimit(j.seven_day), weekOpus: pickLimit(j.seven_day_opus), weekSonnet: pickLimit(j.seven_day_sonnet) };
+      this.accountError = null;
+    } catch { this.accountError = 'rede'; }
+    return this.account;
+  }
+
+  accountCurrent() {
+    const a = this.account;
+    if (!a || Date.now() - Date.parse(a.at) > ACCOUNT_FRESH_MS) return null;
+    return { at: a.at, session: stillOpen(a.session) ? a.session : null, week: stillOpen(a.week) ? a.week : null,
+      weekOpus: stillOpen(a.weekOpus) ? a.weekOpus : null, weekSonnet: stillOpen(a.weekSonnet) ? a.weekSonnet : null };
+  }
+
+  // Resposta local (0 tokens) para "quanto tenho de limite?".
+  limitsSummary() {
+    const w = this.window();
+    const a = w.account;
+    const pct = (x) => `${Math.round(x * 100)}%`;
+    const at = (iso, long) => new Date(iso).toLocaleString('pt-BR', long ? { weekday: 'long', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' } : { hour: '2-digit', minute: '2-digit' });
+    const line = (label, l, long) => `- **${label}:** ${pct(l.pct)} usado${l.resetsAt ? `, reinicia ${long ? at(l.resetsAt, true) : `às ${at(l.resetsAt)}`}` : ''}`;
+    if (a && (a.session || a.week)) {
+      const lines = [];
+      if (a.session) lines.push(line('Sessão de 5 h', a.session));
+      if (a.week) lines.push(line('Semana', a.week, true));
+      if (a.weekOpus) lines.push(line('Semana (Opus)', a.weekOpus, true));
+      if (a.weekSonnet) lines.push(line('Semana (Sonnet)', a.weekSonnet, true));
+      const title = [a.session && `Sessão de 5 h: ${pct(a.session.pct)}`, a.week && `semana: ${pct(a.week.pct)}`].filter(Boolean).join(' · ');
+      return { title, output: `${lines.join('\n')}\n\nOficial: lido agora da sua conta do Claude.`, plain: true };
+    }
+    const o = w.officialCurrent ? w.official : null;
+    const why = this.accountError === 'login' ? 'o login do Claude neste PC expirou (renova na próxima tarefa)' : this.accountError ? 'sem conexão com a Anthropic agora' : 'a leitura da conta está desligada em Configurações';
+    return { title: o ? `Janela de 5 h: ${o.status === 'allowed' ? 'liberada' : o.status}` : 'Limite sem dado recente', plain: true,
+      output: `${o ? `- **Janela de 5 h:** ${o.status === 'allowed' ? 'liberada' : o.status}${o.resetsAt ? `, reinicia às ${at(o.resetsAt)}` : ''}\n\n` : ''}Percentual indisponível: ${why}.` };
   }
 
   // ---- Limites (oficial) ----
@@ -77,12 +144,15 @@ class Usage {
     const last = this.db.get('SELECT * FROM rate_limits ORDER BY id DESC LIMIT 1');
     const official = last ? { status: last.status, type: last.limit_type, resetsAt: last.resets_at, utilization: last.utilization, observedAt: last.observed_at, raw: safeJson(last.raw, {}) } : null;
     const resetsValid = official && official.resetsAt && Date.parse(official.resetsAt) > Date.now();
-    const observed = this.windowObserved(resetsValid ? official.resetsAt : null);
+    const account = this.accountCurrent();
+    const session = account && account.session;
+    const observed = this.windowObserved(session ? session.resetsAt : resetsValid ? official.resetsAt : null);
     const cal = this.settings.get('usage.calibration');
     let estimate = null;
-    if (official && official.utilization != null && resetsValid) estimate = { percent: official.utilization, basis: 'oficial' };
+    if (session) estimate = { percent: session.pct, basis: 'oficial', at: account.at };
+    else if (official && official.utilization != null && resetsValid) estimate = { percent: official.utilization, basis: 'oficial' };
     else if (cal && cal.cost > 0) estimate = { percent: Math.min(1.5, observed.cost / (cal.cost / cal.fraction)), basis: 'estimado', calibratedAt: cal.at };
-    return { official, officialCurrent: !!resetsValid, observed, estimate };
+    return { official, officialCurrent: !!resetsValid, observed, estimate, account, accountError: this.accountError || null };
   }
 
   // ---- Painel ----

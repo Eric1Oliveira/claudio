@@ -111,7 +111,7 @@ export function seg(options, value, onChange) {
 
 const SRC_LABEL = { oficial: 'oficial', observado: 'observado local', estimado: 'estimado', indisponivel: 'indisponível', medido: 'medido' };
 const SRC_TIP = {
-  oficial: 'Informado pelo próprio Claude Code.',
+  oficial: 'Informado pelo próprio Claude Code ou pela sua conta do Claude.',
   observado: 'Lido dos registros locais do Claude Code neste computador.',
   estimado: 'Calculado pelo CLAUDIO a partir de dados reais, com uma suposição declarada.',
   indisponivel: 'O Claude Code não fornece esse dado.',

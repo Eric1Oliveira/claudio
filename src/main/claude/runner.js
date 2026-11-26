@@ -430,7 +430,7 @@ class Runner extends EventEmitter {
 
     this.emit('event', { runId, conversationId: conv.id, projectId: project.id, scheduled: !!entry.scheduleId, type: 'done', status, message: msg, conversation: this.conversation(conv.id) });
     this.emit('finished', { runId, status, conversationId: conv.id, scheduleId: entry.scheduleId, text: clean, error });
-    this.usage.scan().then(() => {
+    Promise.all([this.usage.scan(), this.usage.refreshAccount()]).then(() => {
       const cost = this.usage.todayCost();
       const limit = this.settings.get('alerts.dailyCost');
       if (limit > 0 && cost > limit) this.notify.add('consumo', { title: 'Consumo do dia acima do alerta', body: `Equivalente em API hoje: US$ ${cost.toFixed(2)} (estimado; não é cobrança da assinatura).`, level: 'warn', onceKey: 'daily-cost', link: { view: 'consumo' } });

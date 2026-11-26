@@ -152,6 +152,7 @@ async function boot() {
       if (key === 'general.startWithWindows' || key === 'general.startHidden') applyLoginItem();
       if (key === 'ui.theme' && win) { try { win.setTitleBarOverlay({ ...(THEME_BAR[value] || THEME_BAR.grafite), height: 40 }); win.setBackgroundColor(value === 'claro' ? '#f3f1ec' : '#111315'); } catch { /* sem overlay */ } }
       if (key === 'claude.path') cli.check();
+      if (key === 'usage.accountOfficial') usage.refreshAccount().then(() => send('run', { type: 'usage-updated' })).catch(() => {});
       if (key === 'update.repoOwner' || key === 'update.repoName' || key === 'update.repoToken') updater.applyFeed();
     },
     afterCliCheck(info) {
@@ -197,6 +198,9 @@ async function boot() {
   scheduler.start();
   setTimeout(() => { usage.scan().then(() => send('run', { type: 'usage-updated' })).catch(() => {}); }, 4000);
   setInterval(() => { usage.scan().then(() => send('run', { type: 'usage-updated' })).catch(() => {}); }, 10 * 60 * 1000);
+  const refreshAccount = () => usage.refreshAccount().then(() => send('run', { type: 'usage-updated' })).catch(() => {});
+  setTimeout(refreshAccount, 2500);
+  setInterval(refreshAccount, 5 * 60 * 1000);
   setTimeout(() => backup.auto().catch(() => {}), 15000);
   setInterval(() => backup.auto().catch(() => {}), 6 * 3600 * 1000);
 

@@ -107,8 +107,8 @@ function renderStatus() {
     items.push(h('button', { class: 'sb-item', onclick: () => go('chat', { c: r.conversationId }) }, h('span', { class: 'dot live' }), `${ph.label}${r.detail && r.phase !== 'pensando' ? ': ' + r.detail.replace(/^\S+\s/, '') : ''}`.slice(0, 80), runs.length > 1 ? ` · +${runs.length - 1}` : ''));
   } else items.push(h('span', { class: 'sb-item' }, h('span', { class: 'dot' }), 'Ocioso'));
   const w = windowSummary(state.window);
-  items.push(h('button', { class: 'sb-item', onclick: () => go('consumo'), title: 'Informado pelo Claude Code na última execução' },
-    h('span', { class: `dot ${w.level === 'none' ? '' : w.level}` }), w.status ? `${w.type}: ${w.status}${w.resetsAt ? ' · reinicia ' + fmt.time(w.resetsAt) : ''}` : `${w.type}: sem dado recente`));
+  items.push(h('button', { class: 'sb-item', onclick: () => go('consumo'), title: 'Informado pela sua conta do Claude' },
+    h('span', { class: `dot ${w.level === 'none' ? '' : w.level}` }), w.status ? `${w.type}: ${w.pct != null ? fmt.pct(w.pct) : w.status}${w.resetsAt ? ' · reinicia ' + fmt.time(w.resetsAt) : ''}${w.week ? ` · semana ${fmt.pct(w.week.pct)}` : ''}` : `${w.type}: sem dado recente`));
   items.push(h('button', { class: 'sb-item', onclick: () => go('consumo'), title: 'Somado dos registros locais do Claude Code' }, `Hoje: ${fmt.tokens(state.todayTokens)} tokens`));
   items.push(h('span', { class: 'sp' }));
   const u = state.update;
@@ -125,7 +125,7 @@ function renderGaugeMini() {
   const w = windowSummary(state.window);
   const right = w.pct != null ? fmt.pct(w.pct) : w.status || 'sem dado';
   mount(el, h('div', { class: 'gm-top' }, h('span', w.type), h('b', right)), gauge(w.pct, w.level),
-    h('div', { class: 'gm-sub' }, w.resetsAt ? `Reinicia ${fmt.time(w.resetsAt)} · ` : '', `${fmt.tokens(w.observed ? w.observed.tokens : 0)} tok na janela`));
+    h('div', { class: 'gm-sub' }, w.resetsAt ? `Reinicia ${fmt.time(w.resetsAt)}` : '', w.week ? `${w.resetsAt ? ' · ' : ''}Semana ${fmt.pct(w.week.pct)}` : w.resetsAt ? '' : `${fmt.tokens(w.observed ? w.observed.tokens : 0)} tok na janela`));
   el.setAttribute('role', 'button'); el.tabIndex = 0; el.title = 'Abrir Consumo';
 }
 

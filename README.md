@@ -52,7 +52,7 @@ Cada pedido abre o Claude Code em modo não interativo (`claude -p --output-form
 | Estrutura local | A árvore do projeto é lida sem IA e entregue ao Claude, que não precisa sair procurando arquivo. |
 | Skills sob demanda | Modo "Nenhuma" remove a lista de skills da sessão (medido: ~32 mil → ~16 mil tokens de contexto inicial). Modo "Selecionadas" bloqueia as demais por regra de permissão. |
 | Ferramentas por perfil | "Só conversa", "Somente leitura", "Ler e editar", "Desenvolvimento" (padrão: leitura, edição, Bash e web) e "Todas". Cada ferramenta pesa em toda chamada (medido: Bash +3,1 mil tokens, PowerShell +2,6 mil, TodoWrite +2,4 mil). Bash e PowerShell fazem o mesmo trabalho; fica só o Bash, onde o RTK encurta as saídas. A pergunta interativa fica bloqueada: sem terminal ela só travava a tarefa. |
-| Atalhos sem IA | Abrir pasta, VS Code, git status, git log e estrutura saem com 0 tokens. |
+| Atalhos sem IA | Abrir pasta, VS Code, git status, git log, estrutura e "quanto tenho de limite?" saem com 0 tokens (medido: essa pergunta enviada ao Haiku custou US$ 0,15 equiv. e errou). |
 | Detector de desperdício | Aponta cache perdido (medido chamada a chamada), leitura repetida, busca duplicada, verificação repetida sem alteração, acesso fora do projeto, contexto inicial grande e conversa longa. |
 
 Toda economia exibida diz a base: **medido** (comparação de execuções reais) ou **estimado** (com a suposição escrita ao lado).
@@ -61,8 +61,8 @@ Toda economia exibida diz a base: **medido** (comparação de execuções reais)
 
 - **Oficial**: o que o Claude Code informa nas execuções do CLAUDIO: tokens, custo equivalente em API, modelo usado e o evento de limite (estado da janela de 5 h e horário de reinício).
 - **Observado local**: transcripts do Claude Code em `~/.claude/projects`, lidos de forma incremental por um worker. Incluem o uso pelo terminal e pelo VS Code.
-- **Estimado**: equivalente em API de sessões externas e percentual da janela depois de calibrado.
-- **Indisponível**: o percentual oficial do limite. O Claude Code não fornece; o app diz isso em vez de inventar.
+- **Oficial da conta**: o percentual usado da sessão de 5 h e da semana, o mesmo do painel de uso do Claude. O Claude Code não repassa esse número; o CLAUDIO faz a mesma consulta que o painel, com o login que o Claude Code já guarda neste PC. O token é lido na hora, só vai para `api.anthropic.com` e nunca é gravado. Atualiza a cada 5 minutos e depois de cada tarefa. Dá para desligar em Configurações › Claude Code.
+- **Estimado**: equivalente em API de sessões externas e percentual da janela depois de calibrado (só quando a leitura da conta está desligada ou fora do ar).
 
 O Claude Code apaga transcripts com mais de ~30 dias; o CLAUDIO guarda o que já leu.
 
@@ -94,7 +94,7 @@ tools/               ícone e teste real com o Claude Code
 
 ## Limitações conhecidas
 
-- Percentual oficial do limite da assinatura: indisponível pelo Claude Code (o app mostra estado e reinício oficiais e um percentual estimado só depois de calibrar).
+- O percentual da conta vem de uma consulta que o painel do Claude usa mas que não é documentada; se ela mudar, o CLAUDIO volta a mostrar só estado e reinício até ser ajustado.
 - Agendamentos dependem do CLAUDIO estar aberto ou na bandeja.
 - Janela flutuante independente do mascote: prevista, ainda não implementada.
 - Instalador sem assinatura digital: o Windows SmartScreen pode pedir confirmação na primeira execução.

@@ -21,7 +21,7 @@ export default async function usage(root) {
     state.window = ov.window;
     const c = ov.compare;
     const legend = h('div', { class: 'legend-row' },
-      h('span', src('oficial'), ' informado pelo Claude Code'), h('span', src('observado'), ' lido dos registros locais'), h('span', src('estimado'), ' cálculo com suposição declarada'), h('span', src('indisponivel'), ' o Claude Code não fornece'));
+      h('span', src('oficial'), ' informado pelo Claude Code ou pela sua conta'), h('span', src('observado'), ' lido dos registros locais'), h('span', src('estimado'), ' cálculo com suposição declarada'), h('span', src('indisponivel'), ' o Claude Code não fornece'));
 
     const cmpRow = (label, cur, prev) => h('tr', h('td', label), h('td', { class: 'r num' }, fmt.tokens(cur.tokens)), h('td', { class: 'r num muted' }, fmt.tokens(prev.tokens)),
       h('td', { class: ['r num', cur.tokens > prev.tokens * 1.25 && prev.tokens ? 'up' : ''] }, fmt.delta(cur.tokens, prev.tokens)), h('td', { class: 'r num' }, fmt.int(cur.calls)), h('td', { class: 'r num' }, fmt.usd(cur.cost)));
@@ -65,7 +65,8 @@ export default async function usage(root) {
     const prices = Object.entries(ov.prices || {});
     const calib = h('section', { class: 'panel' }, h('div', { class: 'panel-head' }, h('h2', { class: 'panel-title' }, 'Calibração e referências')),
       h('dl', { class: 'kv' },
-        h('dt', 'Limite da conta'), h('dd', 'Percentual oficial ', src('indisponivel'), h('div', { class: 'hint' }, 'O Claude Code informa estado e horário de reinício da janela, não o quanto falta.')),
+        h('dt', 'Limite da conta'), ov.window.account ? h('dd', `Lido da sua conta do Claude ${fmt.rel(ov.window.account.at)} `, src('oficial'), h('div', { class: 'hint' }, 'O mesmo número do painel de uso do Claude. Atualiza a cada 5 minutos e depois de cada tarefa.'))
+          : h('dd', 'Percentual oficial ', src('indisponivel'), h('div', { class: 'hint' }, 'O Claude Code informa estado e horário de reinício da janela, não o quanto falta. Ligue "Ler o uso oficial da conta" em Configurações › Claude Code.')),
         h('dt', 'Calibração'), h('dd', cal ? [`${fmt.dt(cal.at)} · ${fmt.usd(cal.cost)} equiv. na janela = ${fmt.pct(cal.fraction)} do limite `, src('estimado')] : 'ainda não houve aviso de limite para calibrar'),
         h('dt', 'Preços aprendidos'), h('dd', prices.length ? prices.map(([m, p]) => h('div', { class: 'small' }, `${modelLabel(m)}: US$ ${p}/milhão de tokens de entrada `, src('oficial'))) : 'tabela de referência até a primeira execução')),
       cal ? btn('Descartar calibração', { size: 'sm', kind: 'ghost', onClick: async () => { if (await confirmDialog({ title: 'Descartar a calibração?', message: 'O percentual estimado some até o próximo aviso de limite do Claude Code.', confirmLabel: 'Descartar' })) { await call('usage:resetCalibration'); render(); } } }) : null,

@@ -102,10 +102,12 @@ function createHandlers(ctx) {
       else if (action === 'git-status') r = await local.git(p.path, 'status');
       else if (action === 'git-log') r = await local.git(p.path, 'log');
       else if (action === 'tree') { const fresh = projects.refreshStructure(p.id); r = { title: 'Estrutura de pastas', output: fresh.structure || '(vazia)' }; }
+      else if (action === 'limits') { await usage.refreshAccount(); r = usage.limitsSummary(); }
       else throw new Error('Ação desconhecida');
       economy.recordLocalAction(p.id, r.title);
       let message = null;
-      if (conversationId) message = runner.addMessage(id(conversationId), 'local', `**${r.title}** · feito localmente, sem IA\n\n\`\`\`\n${r.output}\n\`\`\``, { local: action });
+      const body = r.plain ? r.output : `\`\`\`\n${r.output}\n\`\`\``;
+      if (conversationId) message = runner.addMessage(id(conversationId), 'local', `**${r.title}** · feito localmente, sem IA\n\n${body}`, { local: action });
       return { ...r, message };
     },
 

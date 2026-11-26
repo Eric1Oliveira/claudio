@@ -4,15 +4,22 @@ import { h, fmt, src, icon } from './ui.js';
 export const STATUS_LABEL = { allowed: 'Permitido', allowed_warning: 'Perto do limite', rejected: 'Limite atingido' };
 const LIMIT_TYPE = { five_hour: 'Janela de 5 h', seven_day: 'Limite semanal', seven_day_opus: 'Limite semanal (Opus)', seven_day_sonnet: 'Limite semanal (Sonnet)' };
 
+const levelOf = (pct) => (pct >= 0.9 ? 'err' : pct >= 0.7 ? 'warn' : 'ok');
+
 export function windowSummary(win) {
   const o = win && win.official;
-  const current = win && win.officialCurrent;
-  const type = (o && LIMIT_TYPE[o.type]) || 'Janela de 5 h';
-  const status = o && current ? STATUS_LABEL[o.status] || o.status : null;
+  const rl = win && win.officialCurrent ? o : null;
+  const acct = win && win.account;
+  const sess = acct && acct.session;
   const est = win && win.estimate;
   const pct = est ? Math.max(0, Math.min(1, est.percent)) : null;
-  const level = !o || !current ? 'none' : o.status === 'rejected' ? 'err' : o.status === 'allowed_warning' ? 'warn' : pct != null && pct >= 0.9 ? 'err' : pct != null && pct >= 0.7 ? 'warn' : 'ok';
-  return { type, status, current, resetsAt: o && current ? o.resetsAt : null, pct, est, level, observed: win ? win.observed : null };
+  const key = rl ? rl.status : sess ? (sess.pct >= 1 ? 'rejected' : sess.pct >= 0.9 ? 'allowed_warning' : 'allowed') : null;
+  const current = !!(rl || sess);
+  const type = sess ? LIMIT_TYPE.five_hour : (o && LIMIT_TYPE[o.type]) || LIMIT_TYPE.five_hour;
+  const level = !current ? 'none' : key === 'rejected' ? 'err' : key === 'allowed_warning' ? 'warn' : pct != null ? levelOf(pct) : 'ok';
+  const week = acct && acct.week ? { ...acct.week, pct: Math.max(0, Math.min(1, acct.week.pct)), level: levelOf(acct.week.pct) } : null;
+  return { type, status: key ? STATUS_LABEL[key] || key : null, current, resetsAt: sess ? sess.resetsAt : rl ? rl.resetsAt : null, pct, est, level,
+    observed: win ? win.observed : null, week, accountError: win ? win.accountError : null };
 }
 
 export function gauge(pct, level, { big = false } = {}) {
@@ -33,9 +40,14 @@ export function windowPanel(win) {
   if (s.resetsAt) facts.push(h('span', icon('clock', 'i-sm'), ` Reinicia às ${fmt.time(s.resetsAt)} (${fmt.rel(s.resetsAt)})`));
   if (s.observed) facts.push(h('span', `${fmt.tokens(s.observed.tokens)} tokens nesta janela `, src('observado')));
   rows.push(h('div', { class: 'wp-facts' }, facts));
+  if (s.week) {
+    rows.push(h('div', { class: 'wp-week' }, h('div', { class: 'wp-week-head' }, h('span', 'Limite semanal'), h('b', fmt.pct(s.week.pct))),
+      gauge(s.week.pct, s.week.level), s.week.resetsAt ? h('div', { class: 'wp-facts' }, h('span', icon('clock', 'i-sm'), ` Reinicia ${fmt.dt(s.week.resetsAt)} (${fmt.rel(s.week.resetsAt)})`)) : null));
+  }
   if (s.pct == null) {
-    rows.push(h('p', { class: 'hint wp-note' }, 'O Claude Code informa se a janela está liberada e quando reinicia, mas não o percentual usado. ',
-      'O CLAUDIO só mostra um percentual depois de calibrar: quando o Claude Code avisar que o limite está perto ou foi atingido, o consumo daquela janela vira a referência.'));
+    rows.push(h('p', { class: 'hint wp-note' }, s.accountError === 'login' ? 'Não deu para ler o uso oficial da conta: o login do Claude neste PC expirou. Ele renova sozinho na próxima tarefa ou ao abrir o Claude. '
+      : s.accountError ? 'Não deu para ler o uso oficial da conta agora (sem conexão ou serviço fora do ar). Tenta de novo em 5 minutos. '
+        : 'O Claude Code informa se a janela está liberada e quando reinicia, mas não o percentual usado. Ligue "Ler o uso oficial da conta" em Configurações › Claude Code para ver o mesmo número do painel do Claude.'));
   } else if (s.est && s.est.basis === 'estimado') {
     rows.push(h('p', { class: 'hint wp-note' }, `Percentual estimado pela calibração de ${fmt.dt(s.est.calibratedAt)}. Não é o número oficial da sua conta.`));
   }

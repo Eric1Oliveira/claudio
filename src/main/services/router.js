@@ -129,6 +129,7 @@ const LOCAL_ACTIONS = [
   { id: 'open-vscode', label: 'Abrir no VS Code', re: /\b(abr\w*) .*(vs ?code|vscode|editor)\b/ },
   { id: 'git-status', label: 'Ver alterações (git status)', re: /\b(git status|status do git|o que (foi )?mud\w*|alteracoes pendentes|alterações pendentes|nao commitad\w*|não commitad\w*)\b/ },
   { id: 'git-log', label: 'Últimos commits (git log)', re: /\b(git log|ultimos commits|últimos commits|historico de commits|histórico de commits)\b/ },
+  { id: 'limits', label: 'Ver limite da assinatura', re: /\b(de limite|limite (da|de|do) (janela|sessao|semana|assinatura|uso|conta|plano)|limite semanal|janela de 5 ?h|uso da (semana|janela|assinatura|conta)|quanto (falta|resta|sobrou))\b/ },
   { id: 'tree', label: 'Ver estrutura de pastas', re: /\b(estrutura (de pastas|do projeto)|arvore de (pastas|arquivos)|árvore de (pastas|arquivos)|liste? (os )?arquivos|quais arquivos)\b/ },
 ];
 function localSuggestions(text) {

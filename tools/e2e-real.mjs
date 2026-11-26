@@ -34,6 +34,7 @@ const skills = new Skills(db); skills.seed();
 const economy = new Economy(db, settings);
 const usage = new Usage(db, settings, economy, projects);
 usage.scan = async () => ({}); // não precisa ler os transcripts aqui
+usage.refreshAccount = async () => null; // nem o uso da conta
 const notes = [];
 const notify = new Notify(db, settings, { emit: (t, p) => notes.push(p), showOs: () => {} });
 const runner = new Runner({ db, settings, cli, projects, brain, skills, economy, usage, notify });

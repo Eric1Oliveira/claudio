@@ -65,6 +65,7 @@ const DEFAULTS = {
   'update.lastRoute': null,
   'app.activeProjectId': null,
   'usage.calibration': null,
+  'usage.accountOfficial': true,
 };
 
 // Chaves que a interface pode alterar diretamente (as demais são internas).

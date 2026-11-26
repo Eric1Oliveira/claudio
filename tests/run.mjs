@@ -93,6 +93,8 @@ t('sugere atalhos locais', () => {
   eq(localSuggestions('abre a pasta do projeto')[0].id, 'open-folder');
   eq(localSuggestions('git status').map((x) => x.id), ['git-status']);
   eq(localSuggestions('implemente o login com supabase').length, 0);
+  eq(localSuggestions('oie valida quantos temos de limite agr da janela de 5h').map((x) => x.id), ['limits'], 'pergunta real que foi ao Haiku e custou US$ 0,15');
+  eq(localSuggestions('adicione um limite de caracteres no campo nome').length, 0);
 });
 
 console.log('agendador');
@@ -236,6 +238,21 @@ t('perfis prontos migram para autônomo e ferramentas de desenvolvimento', () =>
   eq(old.get("SELECT tools_profile t, permission_mode p, description d FROM profiles WHERE name = 'Dev'"), { t: 'dev', p: 'bypassPermissions', d: 'Pacote Desenvolvimento, ferramentas de desenvolvimento, autônomo.' });
   eq(old.get("SELECT tools_profile t, permission_mode p FROM profiles WHERE name = 'Meu'"), { t: 'completo', p: 'default' }, 'perfil do usuário intacto');
   old.close(); fs.rmSync(tmp, { recursive: true, force: true });
+});
+t('uso oficial da conta vira o percentual da janela e da semana (resposta real de 26/11)', () => {
+  const { Usage } = src('services/usage.js');
+  const usage = new Usage(db, settings, economy, null);
+  const soon = (h) => new Date(Date.now() + h * 3600000).toISOString();
+  usage.account = { at: new Date().toISOString(), session: { pct: 0.44, resetsAt: soon(2) }, week: { pct: 0.26, resetsAt: soon(100) }, weekOpus: null, weekSonnet: null };
+  const w = usage.window();
+  eq(w.estimate.basis, 'oficial'); eq(w.estimate.percent, 0.44); eq(w.account.week.pct, 0.26);
+  ok(/^Sessão de 5 h: 44% · semana: 26%$/.test(usage.limitsSummary().title));
+  usage.account = { ...usage.account, session: { pct: 0.9, resetsAt: soon(-1) } };
+  ok(usage.window().account.session === null, 'janela que já reiniciou não conta');
+  usage.account = { ...usage.account, at: new Date(Date.now() - 3600000).toISOString() };
+  ok(usage.window().account === null, 'leitura velha não conta');
+  usage.accountError = 'login';
+  ok(/expirou/.test(usage.limitsSummary().output));
 });
 t('perguntas de alinhamento viram opções (formato real devolvido pelo Sonnet)', () => {
   const r = extractQuestions('Preciso alinhar.\n\n<claudio-pergunta titulo="Estilo visual?">\n- Escuro (recomendado)\n- Claro\n</claudio-pergunta>\n<claudio-pergunta>\nQual o nome?\n1. Placeholder\n2. Já tenho\n</claudio-pergunta>\n<claudio-pergunta titulo="Vazia"></claudio-pergunta>');
