@@ -168,7 +168,8 @@ export default async function settings(root, params) {
             h('dt', 'Versão instalada'), h('dd', { class: 'num' }, state.version.app),
             h('dt', 'Situação'), h('dd', UPDATE_STATUS[u.status] || '—'),
             u.version && u.status !== 'not-available' ? h('dt', 'Versão disponível') : null, u.version && u.status !== 'not-available' ? h('dd', { class: 'num' }, u.version) : null,
-            u.checkedAt ? h('dt', 'Verificado') : null, u.checkedAt ? h('dd', fmt.rel(u.checkedAt)) : null),
+            u.checkedAt ? h('dt', 'Verificado') : null, u.checkedAt ? h('dd', fmt.rel(u.checkedAt)) : null,
+            u.access ? h('dt', 'Acesso') : null, u.access ? h('dd', u.access === 'gh' ? 'Login do GitHub deste PC' : 'Token salvo nas configurações') : null),
           !u.supported ? h('div', { class: 'note' }, icon('info'), h('div', 'As atualizações automáticas só funcionam na versão instalada do CLAUDIO. No modo desenvolvedor (npm start) elas ficam desligadas.')) : null,
           u.error ? h('div', { class: 'note warn' }, icon('alert'), h('div', u.error)) : null,
           u.status === 'downloading' ? h('div', { style: { height: '8px', background: 'rgba(127,127,127,.2)', borderRadius: '6px', overflow: 'hidden', margin: '6px 0 14px' } },
@@ -186,7 +187,7 @@ export default async function settings(root, params) {
             field('Repositório', input(s['update.repoName'], { onChange: async (val) => { await set('update.repoName', val.trim()); toast('Salvo'); }, attrs: { placeholder: 'ex.: claudio' } }))),
           h('div', { style: { padding: '0 0 6px' } },
             field('Token do GitHub (só para repositório privado)', input(s['update.repoToken'], { type: 'password', onChange: async (val) => { await set('update.repoToken', val.trim()); toast('Salvo'); }, attrs: { placeholder: 'ghp_… (deixe vazio se o repositório for público)', autocomplete: 'off', spellcheck: 'false' } }))),
-          h('p', { class: 'hint' }, 'Como o repositório é privado, o CLAUDIO precisa de um token com permissão de leitura dos Releases para baixar a atualização. O token fica salvo só neste computador. Gere em github.com › Settings › Developer settings › Tokens.'))];
+          h('p', { class: 'hint' }, 'Repositório privado: com o campo vazio, o CLAUDIO usa o login do GitHub CLI deste PC (gh), só na memória. Preencha um token só se o gh não estiver instalado ou logado; ele fica salvo só neste computador. Gere em github.com › Settings › Developer settings › Tokens, com leitura do repositório.'))];
     } else {
       const v = state.version;
       node = [eyebrow('CLAUDIO'), h('div', { class: 'panel set-panel' }, h('dl', { class: 'kv', style: { padding: '12px 0' } },

@@ -1,7 +1,7 @@
 {
   "name": "claudio",
   "productName": "CLAUDIO",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Central desktop de controle, produtividade e economia do Claude Code",
   "main": "src/main/main.js",
   "private": true,
