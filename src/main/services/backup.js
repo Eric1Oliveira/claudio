@@ -44,6 +44,8 @@ class Backup {
   exportTo(file) {
     const tables = {};
     for (const t of EXPORT_TABLES) tables[t] = this.db.all(`SELECT * FROM ${t}`);
+    // Nunca exporta o token de atualização: credenciais ficam só neste computador.
+    tables.settings = tables.settings.filter((row) => row.key !== 'update.repoToken');
     tables.skills = this.db.all('SELECT key, enabled FROM skills');
     fs.writeFileSync(file, JSON.stringify({ app: 'CLAUDIO', format: 1, exportedAt: nowIso(), tables }, null, 1), 'utf8');
     return { file, counts: Object.fromEntries(Object.entries(tables).map(([k, v]) => [k, v.length])) };

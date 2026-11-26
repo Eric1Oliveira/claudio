@@ -56,6 +56,7 @@ const DEFAULTS = {
   'update.autoCheck': true,
   'update.repoOwner': 'Eric1Oliveira',
   'update.repoName': 'claudio',
+  'update.repoToken': '',
   'update.lastRoute': null,
   'app.activeProjectId': null,
   'usage.calibration': null,

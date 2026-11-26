@@ -60,7 +60,10 @@ class Updater extends EventEmitter {
     if (!this.autoUpdater) return;
     const cfg = this._configured();
     if (!cfg) { this.state.repo = null; return; }
-    try { this.autoUpdater.setFeedURL({ provider: 'github', owner: cfg.owner, repo: cfg.repo }); this.state.repo = `${cfg.owner}/${cfg.repo}`; }
+    const token = String(this.settings.get('update.repoToken') || '').trim();
+    const feed = { provider: 'github', owner: cfg.owner, repo: cfg.repo };
+    if (token) { feed.token = token; feed.private = true; } // repositório privado precisa de token para baixar
+    try { this.autoUpdater.setFeedURL(feed); this.state.repo = `${cfg.owner}/${cfg.repo}`; }
     catch { /* mantém o feed embutido (app-update.yml) */ }
   }
 

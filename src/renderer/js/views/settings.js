@@ -176,9 +176,12 @@ export default async function settings(root, params) {
         eyebrow('Repositório (avançado)'),
         h('div', { class: 'panel set-panel' },
           h('p', { class: 'hint' }, 'As atualizações vêm dos Releases deste repositório no GitHub. Preencha se o CLAUDIO ainda não estiver apontado para o seu repositório.'),
-          h('div', { style: { padding: '4px 0 14px' }, class: 'grid-2' },
-            field('Dono (owner)', input(s['update.repoOwner'], { onChange: async (val) => { await set('update.repoOwner', val.trim()); toast('Salvo'); } , attrs: { placeholder: 'ex.: DumTech' } })),
-            field('Repositório', input(s['update.repoName'], { onChange: async (val) => { await set('update.repoName', val.trim()); toast('Salvo'); }, attrs: { placeholder: 'ex.: claudio' } }))))];
+          h('div', { style: { padding: '4px 0 12px' }, class: 'grid-2' },
+            field('Dono (owner)', input(s['update.repoOwner'], { onChange: async (val) => { await set('update.repoOwner', val.trim()); toast('Salvo'); } , attrs: { placeholder: 'ex.: Eric1Oliveira' } })),
+            field('Repositório', input(s['update.repoName'], { onChange: async (val) => { await set('update.repoName', val.trim()); toast('Salvo'); }, attrs: { placeholder: 'ex.: claudio' } }))),
+          h('div', { style: { padding: '0 0 6px' } },
+            field('Token do GitHub (só para repositório privado)', input(s['update.repoToken'], { type: 'password', onChange: async (val) => { await set('update.repoToken', val.trim()); toast('Salvo'); }, attrs: { placeholder: 'ghp_… (deixe vazio se o repositório for público)', autocomplete: 'off', spellcheck: 'false' } }))),
+          h('p', { class: 'hint' }, 'Como o repositório é privado, o CLAUDIO precisa de um token com permissão de leitura dos Releases para baixar a atualização. O token fica salvo só neste computador. Gere em github.com › Settings › Developer settings › Tokens.'))];
     } else {
       const v = state.version;
       node = [eyebrow('CLAUDIO'), h('div', { class: 'panel set-panel' }, h('dl', { class: 'kv', style: { padding: '12px 0' } },

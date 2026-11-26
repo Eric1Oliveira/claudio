@@ -152,7 +152,7 @@ async function boot() {
       if (key === 'general.startWithWindows' || key === 'general.startHidden') applyLoginItem();
       if (key === 'ui.theme' && win) { try { win.setTitleBarOverlay({ ...(THEME_BAR[value] || THEME_BAR.grafite), height: 40 }); win.setBackgroundColor(value === 'claro' ? '#f3f1ec' : '#111315'); } catch { /* sem overlay */ } }
       if (key === 'claude.path') cli.check();
-      if (key === 'update.repoOwner' || key === 'update.repoName') updater.applyFeed();
+      if (key === 'update.repoOwner' || key === 'update.repoName' || key === 'update.repoToken') updater.applyFeed();
     },
     afterCliCheck(info) {
       const last = settings.get('claude.lastVersion');
