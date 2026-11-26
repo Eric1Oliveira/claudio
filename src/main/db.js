@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const { DatabaseSync, backup: sqliteBackup } = require('node:sqlite');
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 const MIGRATIONS = {
   1: `
@@ -250,6 +250,13 @@ const MIGRATIONS = {
   CREATE INDEX idx_econ ON economy_events(created_at);
 
   CREATE TABLE model_status (alias TEXT PRIMARY KEY, resolved TEXT, last_ok_at TEXT, last_error_at TEXT, last_error TEXT, price_in REAL);
+  `,
+  // Perfis prontos ainda com os valores de fábrica: modo autônomo e ferramentas de desenvolvimento
+  // (cada pedido de autorização era uma execução nova; o "completo" carregava 26 ferramentas).
+  2: `
+  UPDATE profiles SET tools_profile = 'dev', description = replace(description, 'todas as ferramentas', 'ferramentas de desenvolvimento, autônomo')
+    WHERE builtin = 1 AND tools_profile = 'completo';
+  UPDATE profiles SET permission_mode = 'bypassPermissions' WHERE builtin = 1 AND permission_mode = 'default';
   `,
 };
 

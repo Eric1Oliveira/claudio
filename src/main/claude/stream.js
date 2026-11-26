@@ -52,6 +52,22 @@ function extractMemories(text) {
   return { clean, items };
 }
 
+const QUESTION_TAG = /<claudio-pergunta(?:\s+titulo="([^"]*)")?\s*>([\s\S]*?)<\/claudio-pergunta>/gi;
+const RECOMMENDED = /\s*\(recomendad[oa]\)\s*$/i;
+function extractQuestions(text) {
+  const questions = [];
+  const clean = String(text || '').replace(QUESTION_TAG, (_, titulo, body) => {
+    const lines = body.split('\n').map((l) => l.trim()).filter(Boolean);
+    let title = (titulo || '').trim();
+    if (!title && lines.length && !/^([-*•]|\d+[.)])\s/.test(lines[0])) title = lines.shift();
+    const options = lines.map((l) => l.replace(/^([-*•]|\d+[.)])\s*/, '')).filter(Boolean).slice(0, 6)
+      .map((l) => ({ label: l.replace(RECOMMENDED, '').slice(0, 200), recommended: RECOMMENDED.test(l) }));
+    if (title && options.length) questions.push({ title: title.slice(0, 200), options });
+    return '';
+  }).replace(/\n{3,}/g, '\n\n').trim();
+  return { clean, questions: questions.slice(0, 4) };
+}
+
 class RunState {
   constructor({ root } = {}) {
     this.root = root || '';
@@ -248,4 +264,4 @@ class LineSplitter {
   flush() { const l = this.buf.trim(); this.buf = ''; if (l) this.onLine(l); }
 }
 
-module.exports = { RunState, LineSplitter, describeTool, extractMemories, shortPath, READ_TOOLS, EDIT_TOOLS, EXEC_TOOLS };
+module.exports = { RunState, LineSplitter, describeTool, extractMemories, extractQuestions, shortPath, READ_TOOLS, EDIT_TOOLS, EXEC_TOOLS };

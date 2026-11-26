@@ -10,7 +10,7 @@ Aplicativo desktop para Windows que controla o **Claude Code instalado na máqui
 
 ## Instalar
 
-Rode `dist\CLAUDIO-Setup-1.0.0.exe`. O instalador cria atalhos na Área de Trabalho e no Menu Iniciar. Os dados ficam em `%APPDATA%\CLAUDIO` (banco `claudio.db` e pasta `backups`). Desinstalar não apaga esses dados.
+Rode `dist\CLAUDIO-Setup-<versão>.exe`. Depois disso, as versões novas chegam por Configurações › Atualizações. O instalador cria atalhos na Área de Trabalho e no Menu Iniciar. Os dados ficam em `%APPDATA%\CLAUDIO` (banco `claudio.db` e pasta `backups`). Desinstalar não apaga esses dados.
 
 ## Desenvolver
 
@@ -29,6 +29,7 @@ npm run dist           # gera em %LOCALAPPDATA%\claudio-build e copia o instalad
 
 Cada pedido abre o Claude Code em modo não interativo (`claude -p --output-format stream-json`), na pasta do projeto ativo. O CLAUDIO lê o stream e mostra as fases: pensando, lendo, editando, executando, aguardando autorização e finalizando. Continuar uma conversa usa `--resume` com a mesma sessão.
 
+- **Autônomo** (padrão): o Claude faz tudo sem perguntar. Só o que não tem volta (force push, `git reset --hard`, `git clean -f`, `rm -rf` na raiz) é negado por regra e cai na autorização abaixo.
 - **Autorização**: no modo "Pedir autorização", o que o Claude tentou fazer sem permissão volta em `permission_denials`. O chat mostra cada item. "Permitir e continuar" retoma a mesma sessão com a regra liberada só para aquela tarefa. "Permitir sempre" grava a regra no projeto.
 - **Sem cobrança escondida**: `ANTHROPIC_API_KEY` e variáveis de provedores pagos são removidas do ambiente do Claude Code. Se a sessão informar cobrança por chave (`apiKeySource` ≠ `none`), a execução é interrompida.
 - **Modelos**: só os apelidos oficiais (`haiku`, `sonnet`, `opus`). A versão real vem do próprio Claude Code. Modelos que a conta recusar são marcados e evitados.
@@ -37,6 +38,9 @@ Cada pedido abre o Claude Code em modo não interativo (`claude -p --output-form
 
 | Mecanismo | O que faz |
 |---|---|
+| Modo autônomo | Cada pedido de autorização encerrava a execução e abria outra para continuar (medido: um "suba no GitHub" virou 11 execuções, ~US$ 14 equiv.). No autônomo a tarefa vai do início ao fim numa execução só. |
+| Respostas enxutas | O Claude age sem pedir confirmação, não narra cada passo e fecha em até 3 linhas, depois de verificar o que fez (medido na mesma tarefa: Sonnet −19% de saída e resposta de 1 linha; Haiku −25% de saída, −25% de tempo). |
+| Perguntas de alinhamento | Só para algo novo com rumo em aberto: até 4 perguntas de uma vez, com a recomendada marcada, respondidas com um clique. Evita construir o errado e as idas e voltas de uma pergunta por vez. |
 | Seletor de modelo | Regras locais (sem IA) mandam pedidos simples ao Haiku, alterações ao Sonnet e arquitetura ao Opus, e mostram o motivo da escolha. |
 | Seletor ciente do cache | Numa conversa com cache quente, mantém ferramentas e skills, e mantém o modelo só quando trocar sairia mais caro (regravar o contexto no novo modelo contra as chamadas típicas do pedido). Nunca segura uma troca para um modelo mais forte. A escolha manual de modelo vale para a mensagem enviada; depois o automático assume. |
 | Conectores MCP desligados | `--strict-mcp-config` por padrão. Os conectores do claude.ai conectam no meio de cada processo `-p` e mudam a lista de ferramentas, o que fazia a 1ª e a 2ª chamada de cada resposta regravarem a conversa inteira (medido: ~49% do consumo de um dia de uso). |
@@ -47,7 +51,7 @@ Cada pedido abre o Claude Code em modo não interativo (`claude -p --output-form
 | Contexto congelado | Ao continuar, o system prompt e a sessão são os mesmos, para não invalidar o cache. |
 | Estrutura local | A árvore do projeto é lida sem IA e entregue ao Claude, que não precisa sair procurando arquivo. |
 | Skills sob demanda | Modo "Nenhuma" remove a lista de skills da sessão (medido: ~32 mil → ~16 mil tokens de contexto inicial). Modo "Selecionadas" bloqueia as demais por regra de permissão. |
-| Ferramentas por perfil | "Só conversa", "Somente leitura", "Ler e editar", "Desenvolvimento" (padrão: leitura, edição, terminal e web) e "Todas". Cada ferramenta pesa em toda chamada (medido: TodoWrite +2,4 mil tokens; as 26 de "Todas" +2,8 mil sobre as de desenvolvimento). A pergunta interativa fica bloqueada: sem terminal ela só travava a tarefa. |
+| Ferramentas por perfil | "Só conversa", "Somente leitura", "Ler e editar", "Desenvolvimento" (padrão: leitura, edição, Bash e web) e "Todas". Cada ferramenta pesa em toda chamada (medido: Bash +3,1 mil tokens, PowerShell +2,6 mil, TodoWrite +2,4 mil). Bash e PowerShell fazem o mesmo trabalho; fica só o Bash, onde o RTK encurta as saídas. A pergunta interativa fica bloqueada: sem terminal ela só travava a tarefa. |
 | Atalhos sem IA | Abrir pasta, VS Code, git status, git log e estrutura saem com 0 tokens. |
 | Detector de desperdício | Aponta cache perdido (medido chamada a chamada), leitura repetida, busca duplicada, verificação repetida sem alteração, acesso fora do projeto, contexto inicial grande e conversa longa. |
 

@@ -3,25 +3,29 @@
 // grava mensagens/métricas e devolve eventos para a interface. Um processo por pedido.
 
 const { EventEmitter } = require('events');
-const { RunState, LineSplitter, extractMemories } = require('./stream');
+const { RunState, LineSplitter, extractMemories, extractQuestions } = require('./stream');
 const { killTree } = require('./cli');
 const { route } = require('../services/router');
 const { family, FAMILY_PRICE } = require('../services/economy');
 const { nowIso, safeJson, redact, clampStr, estTokens } = require('../util');
 
-// Cada ferramenta pesa no contexto de toda chamada (medido no 2.1.156: TodoWrite +2,4 mil tokens,
-// WebFetch+WebSearch +1 mil, as 26 do "completo" +2,8 mil sobre as 7 de desenvolvimento).
+// Cada ferramenta pesa no contexto de toda chamada (medido no 2.1.156: Bash +3,1 mil tokens, PowerShell +2,6 mil,
+// TodoWrite +2,4 mil, WebFetch+WebSearch +1 mil). Bash e PowerShell fazem o mesmo trabalho; fica o Bash, onde o RTK atua.
 const TOOL_PROFILES = {
   conversa: { label: 'Só conversa', tools: [] },
   leitura: { label: 'Somente leitura', tools: ['Read', 'Grep', 'Glob'] },
   edicao: { label: 'Ler e editar', tools: ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'NotebookEdit'] },
-  dev: { label: 'Desenvolvimento', tools: ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash', 'PowerShell', 'WebFetch', 'WebSearch'] },
+  dev: { label: 'Desenvolvimento', tools: ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash', 'WebFetch', 'WebSearch'] },
   completo: { label: 'Todas as ferramentas', tools: null },
 };
+// No autônomo nada pede autorização, exceto o que não tem volta.
+const IRREVERSIBLE = ['git push --force', 'git push -f', 'git reset --hard', 'git clean -f', 'git clean -fd', 'rm -rf /', 'rm -rf ~', 'rm -rf /c', 'rm -rf C:']
+  .flatMap((c) => [`Bash(${c}:*)`, `Bash(rtk ${c}:*)`]);
 const TIER = { haiku: 1, sonnet: 2, opus: 3 };
 // Chamadas e saída típicas por nível, para comparar manter o modelo quente com trocar.
 const TYPICAL = { simples: { calls: 2, out: 800 }, comum: { calls: 5, out: 2500 }, complexo: { calls: 10, out: 6000 } };
 const PERMISSION_MODES = {
+  bypassPermissions: 'Autônomo',
   default: 'Pedir autorização',
   acceptEdits: 'Aceitar edições',
   plan: 'Somente planejar',
@@ -49,10 +53,18 @@ function describeDenial(d) {
 
 // Instruções iguais em todas as conversas. Um system prompt idêntico é relido do cache entre conversas
 // e projetos (medido: conversa nova em outra pasta releu 14 mil tokens a 0,1× em vez de gravar a 1,25×).
-function buildStaticPrompt({ language, autoLearn }) {
+function buildStaticPrompt({ language, autoLearn, lean }) {
   const out = ['# CLAUDIO',
-    'O contexto do projeto (pasta, regras de diretório, estrutura e memória) vem no início da primeira mensagem, em <claudio-contexto>. Siga essas regras.',
-    'Não há terminal interativo: se precisar de uma decisão do usuário, pergunte em uma linha no fim da resposta e pare.'];
+    'O contexto do projeto (pasta, regras de diretório, estrutura e memória) vem no início da primeira mensagem, em <claudio-contexto>. Siga essas regras.'];
+  if (lean) {
+    out.push('Modo de trabalho:',
+      '- Aja direto: não peça confirmação nem permissão; decida o razoável e faça. Não narre o que vai fazer entre ferramentas.',
+      '- Entregue nível sênior: siga os padrões do projeto, verifique (teste, build ou execução) antes de dar por pronto e corrija o que falhar.',
+      '- Resposta final em até 3 linhas: o resultado e o que o usuário precisa saber ou fazer. Sem resumo do processo, sem explicar o código e sem oferecer próximos passos, a menos que peçam.',
+      '- Pergunte só para alinhar algo novo com rumo em aberto (projeto, tela ou funcionalidade grande) quando a escolha mudar o resultado: antes de construir, faça de uma vez até 4 perguntas e pare. Cada uma neste formato, com a opção que você recomenda primeiro e marcada:',
+      '<claudio-pergunta titulo="Pergunta curta?">\n- Opção (recomendado)\n- Outra opção\n</claudio-pergunta>',
+      'Com as respostas, construa sem perguntar mais. Fora desse caso, não pergunte.');
+  } else out.push('Não há terminal interativo: se precisar de uma decisão do usuário, pergunte em uma linha no fim da resposta e pare.');
   if (language && LANG_LINE[language]) out.push(LANG_LINE[language]);
   if (autoLearn) {
     out.push('Se uma tarefa produzir um fato duradouro sobre o projeto (decisão técnica, problema conhecido, funcionalidade concluída ou pendente, regra), termine a resposta com até duas linhas no formato <claudio-memoria tipo="decisao|problema|concluida|pendente|regra">frase curta</claudio-memoria>. Se não houver, não escreva nada disso.');
@@ -202,6 +214,7 @@ class Runner extends EventEmitter {
     if (!this.settings.get('economy.allowSubagents') && !(tp.tools && !tp.tools.includes('Agent'))) deny.push('Agent', 'Task');
     // Sem terminal interativo a pergunta fica sem resposta e vira um pedido de autorização inútil (medido).
     if (!tp.tools) deny.push('AskUserQuestion');
+    if (cfg.permissionMode === 'bypassPermissions') deny.push(...IRREVERSIBLE);
     if (deny.length) args.push('--settings', JSON.stringify({ permissions: { deny } }));
     // Conectores MCP (inclusive os do claude.ai) conectam no meio de cada processo -p e mudam a lista de
     // ferramentas entre a 1ª e a 2ª chamada: o cache da conversa inteira é regravado (medido). Desligados por padrão.
@@ -252,7 +265,7 @@ class Runner extends EventEmitter {
       contextInfo = { reused: true, notes: newNotes.items.map((m) => ({ id: m.id, title: m.title, category: m.category, why: m.why })), tokens: newNotes.tokens, skippedTokens: skippedMemoryTokens };
     } else {
       const picked = this.brain.retrieve(project.id, prompt, budget, []);
-      systemPrompt = buildStaticPrompt({ language: this.settings.get('claude.responseLanguage'), autoLearn: this.settings.get('economy.autoLearn') });
+      systemPrompt = buildStaticPrompt({ language: this.settings.get('claude.responseLanguage'), autoLearn: this.settings.get('economy.autoLearn'), lean: this.settings.get('claude.leanReplies') });
       const context = buildContext({ project, dirs, memories: picked.items, brainText: this.brain.format(picked.items), skillsHint });
       const carry = coldFresh ? coldFresh.carry : conv.carry;
       finalPrompt = `${context}${carry ? `\n\n[Resumo da conversa anterior]\n${carry}` : ''}\n\n[Pedido]\n${prompt}`;
@@ -337,7 +350,9 @@ class Runner extends EventEmitter {
     const s = state.summary();
     const { project, dirs, cfg, conv, prompt, skippedMemoryTokens } = ctx;
     const denials = state.denials().map(describeDenial);
-    const { clean, items } = extractMemories(state.finalText() || s.resultText);
+    const mem = extractMemories(state.finalText() || s.resultText);
+    const { items } = mem;
+    const { clean, questions } = extractQuestions(mem.clean);
     let status; let error = null;
     if (entry.blocked) { status = 'error'; error = entry.blocked; }
     else if (entry.cancelled) status = 'cancelled';
@@ -399,7 +414,7 @@ class Runner extends EventEmitter {
     const msg = this.addMessage(conv.id, 'assistant', content, {
       status, error, model, steps: state.steps.map(({ msgId, ...rest }) => rest), usage: u, costUsd: s.costUsd, durationMs: s.durationMs, numTurns: s.numTurns,
       denials, suggested: suggested.map((m) => ({ id: m.id, title: m.title, category: m.category })), waste: econ.waste.length, contextTokens, baseContext: state.baseContext,
-      filesEdited: s.filesEdited, cacheTtl: u.ttl1h ? 60 : 5,
+      filesEdited: s.filesEdited, cacheTtl: u.ttl1h ? 60 : 5, questions: status === 'success' ? questions : [],
     }, runId);
 
     // Notificações

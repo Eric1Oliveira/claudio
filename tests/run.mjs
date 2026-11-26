@@ -17,7 +17,7 @@ function t(name, fn) {
 function eq(a, b, msg = '') { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${msg} esperado ${JSON.stringify(b)}, veio ${JSON.stringify(a)}`); }
 function ok(v, msg = 'esperado verdadeiro') { if (!v) throw new Error(msg); }
 
-const { RunState, LineSplitter, extractMemories, describeTool } = src('claude/stream.js');
+const { RunState, LineSplitter, extractMemories, extractQuestions, describeTool } = src('claude/stream.js');
 const { classify, route, localSuggestions } = src('services/router.js');
 const { computeNext } = src('services/scheduler.js');
 const { parseFrontmatter } = src('services/skills.js');
@@ -206,9 +206,44 @@ t('conectores MCP ficam fora por padrão (cache estável)', () => {
   ok(!runner.buildArgs(cfg, ctx).args.includes('--strict-mcp-config'), 'ligado, não passa a opção');
   settings.set('claude.loadMcp', false);
   const dev = runner.buildArgs({ ...cfg, toolsProfile: 'dev' }, ctx).args;
-  eq(dev[dev.indexOf('--tools') + 1], 'Read,Grep,Glob,Edit,Write,Bash,PowerShell,WebFetch,WebSearch');
+  eq(dev[dev.indexOf('--tools') + 1], 'Read,Grep,Glob,Edit,Write,Bash,WebFetch,WebSearch');
   const full = runner.buildArgs({ ...cfg, toolsProfile: 'completo' }, ctx).args;
   ok(JSON.parse(full[full.indexOf('--settings') + 1]).permissions.deny.includes('AskUserQuestion'), 'pergunta interativa bloqueada');
+});
+t('autônomo: não pede nada, mas bloqueia o que não tem volta (medido: git reset --hard volta negado)', () => {
+  const { Runner } = src('claude/runner.js');
+  const runner = new Runner({ db, settings, skills: new Skills(db) });
+  const ctx = { project: { path: 'C:\\p', allowed_tools: [] }, dirs: ['C:\\p'] };
+  const a = runner.buildArgs({ route: { model: 'sonnet', effort: 'medium' }, permissionMode: 'bypassPermissions', toolsProfile: 'dev', skillMode: 'none', selected: [] }, ctx).args;
+  eq(a[a.indexOf('--permission-mode') + 1], 'bypassPermissions');
+  const deny = JSON.parse(a[a.indexOf('--settings') + 1]).permissions.deny;
+  ok(deny.includes('Bash(git reset --hard:*)') && deny.includes('Bash(rtk git push --force:*)'), 'irreversíveis negados, com e sem rtk');
+  const b = runner.buildArgs({ route: { model: 'sonnet', effort: 'medium' }, permissionMode: 'default', toolsProfile: 'dev', skillMode: 'none', selected: [] }, ctx).args;
+  ok(!b.includes('--settings') || !JSON.parse(b[b.indexOf('--settings') + 1]).permissions.deny.includes('Bash(git reset --hard:*)'), 'pedir autorização já pergunta tudo');
+  eq(settings.get('economy.defaultPermission'), 'bypassPermissions');
+});
+t('perfis prontos migram para autônomo e ferramentas de desenvolvimento', () => {
+  new Skills(db).seed();
+  const rows = db.all('SELECT name, tools_profile, permission_mode FROM profiles WHERE builtin = 1 ORDER BY id');
+  ok(rows.length >= 4 && rows.every((r) => r.tools_profile !== 'completo'), 'nenhum com as 26 ferramentas');
+  ok(rows.filter((r) => r.permission_mode === 'plan').length === 1 && rows.filter((r) => r.permission_mode === 'bypassPermissions').length === rows.length - 1);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'claudio-mig-'));
+  const old = new Db(path.join(tmp, 'v1.db')).open();
+  old.db.exec('PRAGMA user_version = 1');
+  old.insert("INSERT INTO profiles(name, description, skill_mode, model, effort, tools_profile, permission_mode, builtin, created_at) VALUES('Dev', 'Pacote Desenvolvimento, todas as ferramentas.', 'selected', 'auto', 'auto', 'completo', 'default', 1, 'x')");
+  old.insert("INSERT INTO profiles(name, description, skill_mode, model, effort, tools_profile, permission_mode, builtin, created_at) VALUES('Meu', 'x', 'none', 'auto', 'auto', 'completo', 'default', 0, 'x')");
+  old.migrate();
+  eq(old.get("SELECT tools_profile t, permission_mode p, description d FROM profiles WHERE name = 'Dev'"), { t: 'dev', p: 'bypassPermissions', d: 'Pacote Desenvolvimento, ferramentas de desenvolvimento, autônomo.' });
+  eq(old.get("SELECT tools_profile t, permission_mode p FROM profiles WHERE name = 'Meu'"), { t: 'completo', p: 'default' }, 'perfil do usuário intacto');
+  old.close(); fs.rmSync(tmp, { recursive: true, force: true });
+});
+t('perguntas de alinhamento viram opções (formato real devolvido pelo Sonnet)', () => {
+  const r = extractQuestions('Preciso alinhar.\n\n<claudio-pergunta titulo="Estilo visual?">\n- Escuro (recomendado)\n- Claro\n</claudio-pergunta>\n<claudio-pergunta>\nQual o nome?\n1. Placeholder\n2. Já tenho\n</claudio-pergunta>\n<claudio-pergunta titulo="Vazia"></claudio-pergunta>');
+  eq(r.clean, 'Preciso alinhar.');
+  eq(r.questions, [
+    { title: 'Estilo visual?', options: [{ label: 'Escuro', recommended: true }, { label: 'Claro', recommended: false }] },
+    { title: 'Qual o nome?', options: [{ label: 'Placeholder', recommended: false }, { label: 'Já tenho', recommended: false }] }]);
+  eq(extractQuestions('Feito.').questions, []);
 });
 t('mede cache perdido chamada a chamada (números reais) e ignora execução saudável', () => {
   const fake = (calls) => ({ summary: () => ({ skills: [], usage: { input: 0, cacheCreate: 0, cacheRead: 0, output: 0 }, costUsd: 0, numTurns: calls.length }),
@@ -241,6 +276,9 @@ t('contexto do projeto traz regras de diretório e estrutura; system prompt é i
   const sp = buildStaticPrompt({ language: 'pt-BR', autoLearn: true });
   ok(sp.includes('português') && sp.includes('claudio-memoria') && !sp.includes('C:\\x'), 'nada específico do projeto no system prompt');
   eq(buildStaticPrompt({ language: 'pt-BR', autoLearn: true }), sp);
+  const lean = buildStaticPrompt({ language: 'pt-BR', autoLearn: true, lean: true });
+  ok(lean.includes('até 3 linhas') && lean.includes('<claudio-pergunta') && !lean.includes('pergunte em uma linha'), 'enxuto: age direto e só pergunta para alinhar');
+  ok(sp.includes('pergunte em uma linha'), 'desligado: comportamento anterior');
 });
 t('conversa fria e grande começa sessão nova; quente, pequena ou autorização não', () => {
   const st = { get: (k) => ({ 'economy.freshWhenCold': true, 'economy.freshColdTokens': 40000 })[k] };

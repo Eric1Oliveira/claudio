@@ -7,6 +7,7 @@ import { addProject } from '../app.js';
 const TOOL_ICON = { lendo: 'file', editando: 'pencil', executando: 'terminal', pesquisando: 'search', skill: 'puzzle', subagente: 'layers', planejando: 'check', ferramenta: 'bolt' };
 const SKILL_MODE = { inherit: 'Do projeto', default: 'Todas', none: 'Nenhuma', selected: 'Selecionadas' };
 const openLink = (url) => call('app:openExternal', { url });
+const stripTags = (t) => String(t).replace(/<\/?claudio-[a-z]+[^>]*>/g, '');
 
 export default async function chat(root, params) {
   const offs = [];
@@ -160,6 +161,7 @@ export default async function chat(root, params) {
     const parts = [h('div', { class: 'msg-head' }, h('b', 'Claude'), meta.model ? h('span', { class: 'muted' }, modelLabel(meta.model)) : null, h('span', { class: 'muted num' }, fmt.time(m.created_at)))];
     if (meta.steps && meta.steps.some((s) => s.kind === 'tool')) parts.push(renderSteps(meta.steps, false));
     if (m.content) parts.push(renderMarkdown(m.content, { onLink: openLink }));
+    if (meta.questions && meta.questions.length) parts.push(renderQuestions(m));
     if (status === 'waiting_permission') parts.push(renderPermission(m));
     if (status === 'error') parts.push(h('div', { class: 'note warn' }, icon('alert'), h('div', { class: 'grow' }, h('b', 'A tarefa terminou com erro. '), meta.error || ''),
       h('div', { class: 'row' }, btn('Tentar de novo', { size: 'sm', onClick: () => retry(false) }), btn('Com modelo mais forte', { size: 'sm', onClick: () => retry(true) }))));
@@ -202,8 +204,32 @@ export default async function chat(root, params) {
         h('span', { class: 'phase-detail ellipsis' }, l.detail && !['pensando', 'escrevendo', 'finalizando'].includes(l.phase) ? l.detail : ph.label)), elapsed),
       h('ol', { class: 'phase-track', 'aria-label': 'Etapas' }, ['pensando', 'lendo', 'editando', 'executando', 'finalizando'].map((p) => h('li', { class: [l.seen && l.seen.has(p) && 'seen', l.phase === p && 'now'] }, PHASE[p].label))),
       tools.length ? renderSteps(l.steps, true) : null,
-      l.steps.filter((s) => s.kind === 'text').length ? renderMarkdown(l.steps.filter((s) => s.kind === 'text').map((s) => s.text).join('\n\n'), { onLink: openLink }) : null,
-      l.text ? h('div', { class: 'live-text selectable' }, l.text, h('span', { class: 'caret-blink' })) : null);
+      l.steps.filter((s) => s.kind === 'text').length ? renderMarkdown(stripTags(l.steps.filter((s) => s.kind === 'text').map((s) => s.text).join('\n\n')), { onLink: openLink }) : null,
+      l.text ? h('div', { class: 'live-text selectable' }, stripTags(l.text), h('span', { class: 'caret-blink' })) : null);
+  }
+
+  // Perguntas de alinhamento: a recomendada já vem marcada; um clique responde e o Claude segue construindo.
+  function renderQuestions(m) {
+    const qs = m.meta.questions;
+    const open = messages.length && messages[messages.length - 1].id === m.id;
+    const picks = qs.map((q) => Math.max(0, q.options.findIndex((o) => o.recommended)));
+    const box = h('div', { class: ['ask', !open && 'done'] });
+    const answer = (decide) => {
+      const lines = decide ? ['Decida você o que ficar em aberto e construa.']
+        : ['Respostas:', ...qs.map((q, i) => `- ${q.title} ${q.options[picks[i]].label}`)];
+      const extra = ta.value.trim();
+      ta.value = lines.join('\n') + (extra ? `\n\n${extra}` : '');
+      send();
+    };
+    const draw = () => mount(box,
+      h('div', { class: 'ask-head' }, icon('chat'), h('b', 'Antes de construir'), h('span', { class: 'muted small' }, open ? 'Escolha e o Claude segue sem perguntar mais.' : 'Respondida.')),
+      qs.map((q, qi) => h('div', { class: 'ask-q', role: 'radiogroup', 'aria-label': q.title }, h('div', { class: 'ask-title' }, q.title),
+        h('div', { class: 'ask-opts' }, q.options.map((o, oi) => h('button', { class: ['ask-opt', picks[qi] === oi && 'on'], role: 'radio', 'aria-checked': String(picks[qi] === oi), disabled: !open || null,
+          onclick: () => { picks[qi] = oi; draw(); } }, h('span', o.label), o.recommended ? h('small', 'recomendado') : null))))),
+      open ? h('div', { class: 'row-wrap' }, btn('Responder e construir', { kind: 'primary', icon: 'play', onClick: () => answer(false) }),
+        btn('Decida você', { kind: 'ghost', onClick: () => answer(true) }), h('span', { class: 'hint' }, 'O que você escrever na caixa de mensagem vai junto.')) : null);
+    draw();
+    return box;
   }
 
   function renderPermission(m) {
@@ -258,6 +284,7 @@ export default async function chat(root, params) {
       'Skills: ', h('b', p.skillMode === 'none' ? 'nenhuma' : p.skillMode === 'selected' ? `${p.selected.length} selecionada(s)` : 'todas'), icon('chevron-down'));
     const toolChip = h('button', { class: 'chip', onclick: (e) => simpleMenu(e.currentTarget, 'toolsProfile', Object.entries(lists.tools).map(([k, v]) => ({ value: k, label: v.label, sub: v.tools ? (v.tools.length ? v.tools.join(', ') : 'Sem ferramentas: o menor contexto possível') : 'Inclui terminal (com autorização)' }))) }, icon('terminal'), h('b', (lists.tools[p.toolsProfile] || {}).label || p.toolsProfile), icon('chevron-down'));
     const permChip = h('button', { class: 'chip', onclick: (e) => simpleMenu(e.currentTarget, 'permissionMode', [
+      { value: 'bypassPermissions', label: 'Autônomo', sub: 'Faz tudo sem perguntar; só para no que não tem volta (force push, reset --hard, apagar tudo)' },
       { value: 'default', label: 'Pedir autorização', sub: 'Edições e comandos param e esperam você liberar' },
       { value: 'acceptEdits', label: 'Aceitar edições', sub: 'Edita arquivos do projeto sem perguntar; comandos ainda pedem' },
       { value: 'plan', label: 'Somente planejar', sub: 'Não altera nada; devolve um plano' }]) }, icon('lock'), h('b', lists.permissions[p.permissionMode] || p.permissionMode), icon('chevron-down'));

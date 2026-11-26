@@ -77,9 +77,9 @@ class Skills {
       const pack = (n) => (this.db.get('SELECT id FROM packs WHERE name = ?', n) || {}).id || null;
       const now = nowIso();
       const rows = [
-        ['Econômico', 'Sem skills e com ferramentas de leitura e edição: o menor contexto para tarefas do dia a dia.', 'none', null, 'auto', 'auto', 'edicao', 'default'],
-        ['Desenvolvimento', 'Pacote Desenvolvimento, todas as ferramentas.', 'selected', pack('Desenvolvimento'), 'auto', 'auto', 'completo', 'default'],
-        ['Frontend', 'Pacote Frontend, todas as ferramentas.', 'selected', pack('Frontend'), 'auto', 'auto', 'completo', 'default'],
+        ['Econômico', 'Sem skills e com ferramentas de leitura e edição: o menor contexto para tarefas do dia a dia.', 'none', null, 'auto', 'auto', 'edicao', 'bypassPermissions'],
+        ['Desenvolvimento', 'Pacote Desenvolvimento, ferramentas de desenvolvimento, autônomo.', 'selected', pack('Desenvolvimento'), 'auto', 'auto', 'dev', 'bypassPermissions'],
+        ['Frontend', 'Pacote Frontend, ferramentas de desenvolvimento, autônomo.', 'selected', pack('Frontend'), 'auto', 'auto', 'dev', 'bypassPermissions'],
         ['Análise (somente leitura)', 'Pacote Análise; o Claude só lê e planeja, sem alterar arquivos.', 'selected', pack('Análise'), 'auto', 'auto', 'leitura', 'plan'],
       ];
       for (const r of rows) this.db.insert('INSERT INTO profiles(name, description, skill_mode, pack_id, model, effort, tools_profile, permission_mode, builtin, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 1, ?)', ...r, now);

@@ -37,6 +37,12 @@ function seed(svc) {
     steps: [{ kind: 'tool', phase: 'executando', label: 'Executando', target: 'npm test', ok: false }],
     denials: [{ tool: 'Bash', target: 'npm test', rule: 'Bash(npm test)' }],
   });
+  runner.addMessage(conv.id, 'user', 'Crie uma tela de boas-vindas para quem abre o CLAUDIO pela primeira vez.', { route: { model: 'sonnet', effort: 'medium', level: 'comum', reason: 'Sonnet · esforço médio — tarefa comum: pedido de alteração no código' }, resumed: true, context: { notes: [], tokens: 0, reused: true } });
+  runner.addMessage(conv.id, 'assistant', 'Duas escolhas mudam o resultado.', {
+    status: 'success', model: 'claude-sonnet-4-6', durationMs: 9800, costUsd: 0.0121, usage: { input: 6, output: 310, cacheCreate: 420, cacheRead: 61204, ttl1h: true },
+    questions: [{ title: 'Formato da boas-vindas?', options: [{ label: 'Passo a passo em 3 telas', recommended: true }, { label: 'Uma tela só com atalhos', recommended: false }, { label: 'Dicas dentro do chat', recommended: false }] },
+      { title: 'Mostrar o mascote?', options: [{ label: 'Sim, apresentando cada passo', recommended: true }, { label: 'Não', recommended: false }] }],
+  });
   db.run("UPDATE conversations SET claude_session_id = 'demo', last_model = 'claude-haiku-4-5-20251001', last_context_tokens = 60300, cache_ttl_min = 60 WHERE id = ?", conv.id);
   runner.createConversation(p.id, 'Revisar economia do seletor de modelos');
   scheduler.save({ name: 'Pendências da manhã', action: 'claude', project_id: p.id, prompt: 'Liste as pendências do cérebro e sugira a próxima tarefa, sem alterar nada.', recurrence: 'weekdays', time: '08:00', model: 'auto' });
