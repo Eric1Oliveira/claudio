@@ -1,0 +1,92 @@
+# CLAUDIO — central do Claude Code
+
+Aplicativo desktop para Windows que controla o **Claude Code instalado na máquina**, com o seu login e a sua assinatura. Ele organiza projetos, guarda a memória de cada um, escolhe o modelo mais econômico, mede o consumo real e agenda tarefas. Tudo roda localmente: sem servidor, sem hospedagem e sem API paga.
+
+## Requisitos
+
+- Windows 10/11 x64
+- [Claude Code](https://docs.claude.com/claude-code) instalado e logado (`claude` no terminal, uma vez)
+- Para desenvolver: Node.js 22+ (o app usa o Node embutido no Electron)
+
+## Instalar
+
+Rode `dist\CLAUDIO-Setup-1.0.0.exe`. O instalador cria atalhos na Área de Trabalho e no Menu Iniciar. Os dados ficam em `%APPDATA%\CLAUDIO` (banco `claudio.db` e pasta `backups`). Desinstalar não apaga esses dados.
+
+## Desenvolver
+
+```bash
+npm install            # se o Electron não baixar: node node_modules/electron/install.js
+npm start              # abre o app
+npm test               # testes da lógica (sem Electron e sem chamar o Claude)
+npm run e2e            # teste real com o Claude Code (Haiku, poucos tokens da assinatura)
+npm run shots          # perfil isolado + capturas de todas as telas em .shots/capturas
+npm run icon           # regenera build/icon.ico e o ícone da bandeja
+npm run dist           # gera em %LOCALAPPDATA%\claudio-build e copia o instalador para dist/
+                       # (fora da Área de Trabalho para a sincronização/antivírus não travar o build)
+```
+
+## Como funciona a integração
+
+Cada pedido abre o Claude Code em modo não interativo (`claude -p --output-format stream-json`), na pasta do projeto ativo. O CLAUDIO lê o stream e mostra as fases: pensando, lendo, editando, executando, aguardando autorização e finalizando. Continuar uma conversa usa `--resume` com a mesma sessão.
+
+- **Autorização**: no modo "Pedir autorização", o que o Claude tentou fazer sem permissão volta em `permission_denials`. O chat mostra cada item. "Permitir e continuar" retoma a mesma sessão com a regra liberada só para aquela tarefa. "Permitir sempre" grava a regra no projeto.
+- **Sem cobrança escondida**: `ANTHROPIC_API_KEY` e variáveis de provedores pagos são removidas do ambiente do Claude Code. Se a sessão informar cobrança por chave (`apiKeySource` ≠ `none`), a execução é interrompida.
+- **Modelos**: só os apelidos oficiais (`haiku`, `sonnet`, `opus`). A versão real vem do próprio Claude Code. Modelos que a conta recusar são marcados e evitados.
+
+## Onde o CLAUDIO economiza
+
+| Mecanismo | O que faz |
+|---|---|
+| Seletor de modelo | Regras locais (sem IA) mandam pedidos simples ao Haiku, alterações ao Sonnet e arquitetura ao Opus, e mostram o motivo da escolha. |
+| Seletor ciente do cache | Numa conversa com cache quente, mantém modelo, ferramentas e skills. Trocar recriaria o contexto inteiro; Sonnet relido sai ~4× mais barato que o mesmo contexto recriado no Haiku. |
+| Cérebro por orçamento | Envia só as notas relacionadas ao pedido (busca FTS5), dentro de um limite de tokens. Notas já enviadas na conversa não se repetem. |
+| Contexto congelado | Ao continuar, o system prompt é exatamente o da primeira mensagem, para não invalidar o cache. |
+| Estrutura local | A árvore do projeto é lida sem IA e entregue ao Claude, que não precisa sair procurando arquivo. |
+| Skills sob demanda | Modo "Nenhuma" remove a lista de skills da sessão (medido: ~32 mil → ~16 mil tokens de contexto inicial). Modo "Selecionadas" bloqueia as demais por regra de permissão. |
+| Ferramentas por perfil | "Só conversa", "Somente leitura", "Ler e editar" e "Todas" mudam o conjunto de ferramentas (e o tamanho do contexto). |
+| Atalhos sem IA | Abrir pasta, VS Code, git status, git log e estrutura saem com 0 tokens. |
+| Detector de desperdício | Aponta leitura repetida, busca duplicada, verificação repetida sem alteração, acesso fora do projeto, contexto inicial grande e conversa longa. |
+
+Toda economia exibida diz a base: **medido** (comparação de execuções reais) ou **estimado** (com a suposição escrita ao lado).
+
+## Dados de consumo: de onde vêm
+
+- **Oficial**: o que o Claude Code informa nas execuções do CLAUDIO: tokens, custo equivalente em API, modelo usado e o evento de limite (estado da janela de 5 h e horário de reinício).
+- **Observado local**: transcripts do Claude Code em `~/.claude/projects`, lidos de forma incremental por um worker. Incluem o uso pelo terminal e pelo VS Code.
+- **Estimado**: equivalente em API de sessões externas e percentual da janela depois de calibrado.
+- **Indisponível**: o percentual oficial do limite. O Claude Code não fornece; o app diz isso em vez de inventar.
+
+O Claude Code apaga transcripts com mais de ~30 dias; o CLAUDIO guarda o que já leu.
+
+## Agendador
+
+Roda dentro do app, inclusive minimizado na bandeja (fechar a janela não encerra). Com "Iniciar com o Windows", ele sobe na bandeja ao ligar o PC. Horários perdidos com o app fechado, o PC desligado ou suspenso viram registro "perdida" e notificação. Eles só rodam ao voltar se você escolher "Executar ao abrir". Agendamentos nunca recebem terminal: só leem o projeto, ou também editam arquivos se você liberar.
+
+## Segurança
+
+`contextIsolation`, `sandbox`, sem `nodeIntegration`, CSP restrita e protocolo `app://` próprio. A interface fala com o sistema por uma ponte de canais fechados, e caminhos de pasta só entram por diálogos nativos. O app não guarda senhas nem tokens, e textos de processos passam por um filtro que oculta credenciais. Operações destrutivas pedem confirmação. Há backup diário do banco, restauração, exportação/importação em JSON e recuperação automática se o banco corromper.
+
+## Estrutura
+
+```
+src/main/            processo principal
+  main.js            janela, bandeja, protocolo app://, ciclo de vida
+  ipc.js             canais permitidos (validação de entrada)
+  db.js              SQLite (node:sqlite), migrações, backup e recuperação
+  claude/            cli.js (localizar/ambiente), runner.js (execução), stream.js (parser)
+  services/          projects, brain, skills, router, economy, usage, scheduler, notify, settings, backup, local
+  workers/           leitura incremental dos transcripts
+src/preload/         ponte segura
+src/renderer/        interface (HTML/CSS/JS puro, módulos ES)
+  js/views/          uma tela por arquivo
+  js/mascot.js       robô 2D (SVG + CSS)
+tests/               testes da lógica + streams reais gravados
+tools/               ícone e teste real com o Claude Code
+```
+
+## Limitações conhecidas
+
+- Percentual oficial do limite da assinatura: indisponível pelo Claude Code (o app mostra estado e reinício oficiais e um percentual estimado só depois de calibrar).
+- Agendamentos dependem do CLAUDIO estar aberto ou na bandeja.
+- Janela flutuante independente do mascote: prevista, ainda não implementada.
+- Instalador sem assinatura digital: o Windows SmartScreen pode pedir confirmação na primeira execução.

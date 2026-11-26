@@ -1,0 +1,143 @@
+/* Mascote CLAUDIO — robô de bancada. Só transform/opacity; nenhum filtro caro. */
+
+html[data-theme="grafite"] { --m-torso: #2c3238; --m-plate: #1d2125; --m-limb: #3d454d; --m-foot: #4b545d; --m-ear: #b48733; --m-shadow: rgba(0, 0, 0, .45); }
+html[data-theme="claro"] { --m-torso: #3a4148; --m-plate: #2a3036; --m-limb: #4d565f; --m-foot: #5d6670; --m-ear: #8f6118; --m-shadow: rgba(40, 30, 10, .18); }
+
+.bench { overflow: visible; z-index: 3; }
+.mascot-floor { display: none; }
+.mascot-floor.rodape { display: block; position: fixed; left: var(--side-w); right: 0; bottom: 26px; height: 104px; pointer-events: none; z-index: 20; }
+.mascot-floor.canto { display: block; position: fixed; right: 16px; bottom: 34px; width: 96px; height: 104px; pointer-events: none; z-index: 20; }
+
+.mascot {
+  --ms: .9;
+  position: absolute; bottom: 10px; left: 40px; width: calc(64px * var(--ms)); height: calc(84px * var(--ms));
+  pointer-events: auto; cursor: pointer; -webkit-tap-highlight-color: transparent;
+}
+.bench .mascot { bottom: 8px; }
+.mascot-inner { width: 100%; height: 100%; transition: transform .25s var(--ease); }
+.face-left .mascot-inner { transform: scaleX(-1); }
+.bot { width: 100%; height: 100%; overflow: visible; display: block; }
+
+.bot .b-shadow { fill: var(--m-shadow); transform-box: fill-box; transform-origin: center; transition: transform .3s; }
+.bot .b-shell { fill: var(--brass); }
+.bot .b-ear { fill: var(--m-ear); }
+.bot .b-screen { fill: #13161a; }
+.bot .b-eye { fill: var(--eye); }
+.bot .b-happy path, .bot .b-brows path { fill: none; stroke: var(--eye); stroke-width: 2.4; stroke-linecap: round; }
+.bot .b-brows path { stroke: #e9dcc0; stroke-width: 1.8; }
+.bot .b-torso { fill: var(--m-torso); }
+.bot .b-plate { fill: var(--m-plate); }
+.bot .b-core { fill: var(--brass-2); }
+.bot .b-limb { fill: var(--m-limb); }
+.bot .b-foot { fill: var(--m-foot); }
+.bot .b-ant { stroke: var(--m-limb); stroke-width: 2; stroke-linecap: round; }
+.bot .b-bulb { fill: var(--brass); transition: fill .3s; }
+.bot .b-wrench { fill: #c9ccd0; }
+.bot .b-sweat { fill: var(--info); }
+.bot .b-zzz text { fill: var(--ink-3); font: 700 8px var(--f-mono); }
+.bot .b-sparks path { fill: var(--brass-2); }
+.bot .b-q rect { fill: var(--warn); }
+.bot .b-q text { fill: #1b1407; font: 800 11px var(--f-ui); }
+
+.bot .b-wrench, .bot .b-happy, .bot .b-brows, .bot .b-sweat, .bot .b-zzz, .bot .b-sparks, .bot .b-q { opacity: 0; transition: opacity .2s; }
+.bot .b-all, .bot .b-head, .bot .b-eyes, .bot .b-arm, .bot .b-leg, .bot .b-sparks, .bot .b-zzz, .bot .b-q { transform-box: fill-box; }
+.bot .b-all { transform-origin: 50% 100%; transition: transform .3s var(--ease); }
+.bot .b-head { transform-origin: 50% 90%; }
+.bot .b-eyes { transform-origin: 50% 50%; transition: transform .2s, opacity .15s; }
+.bot .b-arm { transform-origin: 50% 10%; transition: transform .3s var(--ease); }
+.bot .b-leg { transform-origin: 50% 0%; transition: transform .3s var(--ease); }
+
+/* Ocioso: respira e pisca */
+.mascot .b-eyes { animation: m-blink 5.2s infinite; }
+.mascot .b-all { animation: m-breathe 3.4s ease-in-out infinite; }
+@keyframes m-blink { 0%, 93%, 100% { transform: scaleY(1); } 96% { transform: scaleY(.12); } }
+@keyframes m-breathe { 50% { transform: translateY(.7px); } }
+
+/* Andando */
+.is-walk .b-leg-l { animation: m-step .52s ease-in-out infinite; }
+.is-walk .b-leg-r { animation: m-step .52s ease-in-out -.26s infinite; }
+.is-walk .b-arm-l { animation: m-swing .52s ease-in-out infinite; }
+.is-walk .b-arm-r { animation: m-swing .52s ease-in-out -.26s infinite; }
+.is-walk .b-all { animation: m-bob .26s ease-in-out infinite alternate; }
+@keyframes m-step { 0%, 100% { transform: translateY(0) rotate(9deg); } 50% { transform: translateY(-2.4px) rotate(-9deg); } }
+@keyframes m-swing { 0%, 100% { transform: rotate(16deg); } 50% { transform: rotate(-16deg); } }
+@keyframes m-bob { to { transform: translateY(-1.4px); } }
+
+/* Sentado e dormindo */
+.is-sit .b-all, .is-sleep .b-all { transform: translateY(6px); animation: none; }
+.is-sit .b-leg, .is-sleep .b-leg { transform: scaleY(.45); }
+.is-sit .b-shadow, .is-sleep .b-shadow { transform: scaleX(1.18); }
+.is-sit .b-arm-l, .is-sleep .b-arm-l { transform: rotate(-12deg); }
+.is-sit .b-arm-r, .is-sleep .b-arm-r { transform: rotate(12deg); }
+.is-sleep .b-eyes { transform: scaleY(.12); animation: none; }
+.is-sleep .b-head { animation: m-doze 3.6s ease-in-out infinite; }
+.is-sleep .b-zzz { opacity: 1; animation: m-zzz 2.6s ease-in-out infinite; }
+.is-sleep .b-bulb { fill: var(--ink-4); }
+@keyframes m-doze { 50% { transform: rotate(4deg) translateY(1px); } }
+@keyframes m-zzz { 0% { transform: translateY(3px); opacity: 0; } 30% { opacity: 1; } 100% { transform: translateY(-5px); opacity: 0; } }
+
+/* Mexendo nas ferramentas */
+.is-tinker .b-wrench { opacity: 1; }
+.is-tinker .b-arm-r { animation: m-tinker .7s ease-in-out infinite; }
+.is-tinker .b-eyes { transform: translate(1.5px, 2.5px); animation: none; }
+.is-tinker .b-head { transform: rotate(3deg); }
+.is-tinker .b-sparks { opacity: 1; animation: m-spark 1.4s ease-out infinite; }
+@keyframes m-tinker { 0%, 100% { transform: rotate(-38deg); } 50% { transform: rotate(4deg); } }
+
+/* Trabalhando (tarefa do Claude em andamento) */
+.is-work .b-bulb, .is-scan .b-bulb { animation: m-bulb 1s ease-in-out infinite; }
+.is-work .b-arm-l { animation: m-type .3s ease-in-out infinite alternate; }
+.is-work .b-arm-r { animation: m-type .3s ease-in-out -.15s infinite alternate; }
+.is-work .b-eyes { transform: translateY(1.5px); animation: none; }
+.is-scan .b-eyes { animation: m-scan 1.5s ease-in-out infinite; }
+.is-scan .b-head { animation: m-scanhead 1.5s ease-in-out infinite; }
+@keyframes m-bulb { 50% { opacity: .35; } }
+@keyframes m-type { from { transform: rotate(-22deg); } to { transform: rotate(-6deg); } }
+@keyframes m-scan { 0%, 100% { transform: translateX(-3px); } 50% { transform: translateX(3px); } }
+@keyframes m-scanhead { 0%, 100% { transform: rotate(-3deg); } 50% { transform: rotate(3deg); } }
+
+/* Comemorando */
+.is-celebrate .b-all { animation: m-jump .62s cubic-bezier(.3, .7, .4, 1) 2; }
+.is-celebrate .b-arm-l { transform: rotate(150deg); }
+.is-celebrate .b-arm-r { transform: rotate(-150deg); }
+.is-celebrate .b-eyes, .is-wave .b-eyes { opacity: 0; animation: none; }
+.is-celebrate .b-happy, .is-wave .b-happy { opacity: 1; }
+.is-celebrate .b-sparks { opacity: 1; animation: m-spark .8s ease-out infinite; }
+.is-celebrate .b-bulb { fill: var(--ok); }
+@keyframes m-jump { 0%, 100% { transform: translateY(0); } 42% { transform: translateY(-9px); } }
+@keyframes m-spark { 0% { transform: scale(.6); opacity: 0; } 30% { opacity: 1; } 100% { transform: scale(1.15); opacity: 0; } }
+
+/* Preocupado */
+.is-worried .b-brows, .is-worried .b-sweat { opacity: 1; }
+.is-worried .b-eyes { transform: scaleY(.72) translateY(1.5px); animation: none; }
+.is-worried .b-all { animation: m-shake .16s linear 6; }
+.is-worried .b-bulb { fill: var(--err); }
+.is-worried .b-head { transform: rotate(-4deg); }
+@keyframes m-shake { 25% { transform: translateX(-1px); } 75% { transform: translateX(1px); } }
+
+/* Aguardando autorização */
+.is-wait .b-arm-r { animation: m-wave 1.3s ease-in-out infinite; }
+.is-wait .b-q { opacity: 1; animation: m-float 1.8s ease-in-out infinite; }
+.is-wait .b-bulb { fill: var(--warn); animation: m-bulb 1.3s ease-in-out infinite; }
+.is-wave .b-arm-r { animation: m-wave .42s ease-in-out 4; }
+@keyframes m-wave { 0%, 100% { transform: rotate(-152deg); } 50% { transform: rotate(-118deg); } }
+@keyframes m-float { 50% { transform: translateY(-2px); } }
+
+/* Reações rápidas */
+.is-hop .b-all { animation: m-jump .5s cubic-bezier(.3, .7, .4, 1) 1; }
+.is-look .b-eyes { animation: m-look 2.6s ease-in-out 1; }
+.is-look .b-head { animation: m-tilt 2.6s ease-in-out 1; }
+@keyframes m-look { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-3.5px); } 65% { transform: translateX(3.5px); } }
+@keyframes m-tilt { 25% { transform: rotate(-5deg); } 65% { transform: rotate(5deg); } }
+
+.mascot.paused *, .mascot.paused { animation-play-state: paused !important; }
+.mascot:hover .b-shell { fill: var(--brass-2); }
+
+.mascot-say {
+  position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translate(-50%, 4px); opacity: 0; pointer-events: none;
+  width: max-content; max-width: 190px; padding: 6px 10px; border-radius: 9px; background: var(--surface-2); border: 1px solid var(--line-2);
+  color: var(--ink); font-size: 11.5px; line-height: 1.35; box-shadow: var(--shadow); transition: opacity .18s, transform .18s var(--ease); z-index: 5; text-align: center;
+}
+.mascot-say.on { opacity: 1; transform: translate(-50%, 0); }
+.bench .mascot-say { left: auto; right: auto; transform: translateY(4px); }
+.bench .mascot-say.on { transform: none; }

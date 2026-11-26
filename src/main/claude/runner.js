@@ -1,0 +1,422 @@
+'use strict';
+// Executor: monta a chamada do Claude Code (modo -p, stream-json), acompanha a execução,
+// grava mensagens/métricas e devolve eventos para a interface. Um processo por pedido.
+
+const { EventEmitter } = require('events');
+const { RunState, LineSplitter, extractMemories } = require('./stream');
+const { killTree } = require('./cli');
+const { route } = require('../services/router');
+const { family } = require('../services/economy');
+const { nowIso, safeJson, redact, clampStr, estTokens } = require('../util');
+
+const TOOL_PROFILES = {
+  conversa: { label: 'Só conversa', tools: [] },
+  leitura: { label: 'Somente leitura', tools: ['Read', 'Grep', 'Glob'] },
+  edicao: { label: 'Ler e editar', tools: ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'NotebookEdit'] },
+  completo: { label: 'Todas as ferramentas', tools: null },
+};
+const PERMISSION_MODES = {
+  default: 'Pedir autorização',
+  acceptEdits: 'Aceitar edições',
+  plan: 'Somente planejar',
+};
+const LANG_LINE = {
+  'pt-BR': 'Responda em português do Brasil.',
+  en: 'Answer in English.',
+  es: 'Responde en español.',
+};
+
+function ruleForDenial(d) {
+  const name = d.tool_name;
+  const i = d.tool_input || {};
+  if ((name === 'Bash' || name === 'PowerShell') && i.command) return `${name}(${String(i.command).slice(0, 400)})`;
+  if (name === 'WebFetch' && i.url) { try { return `WebFetch(domain:${new URL(i.url).hostname})`; } catch { return 'WebFetch'; } }
+  if (name === 'Skill') return null; // skill bloqueada pela seleção não se libera por aqui
+  return name;
+}
+
+function describeDenial(d) {
+  const i = d.tool_input || {};
+  const target = i.command || i.file_path || i.notebook_path || i.url || i.pattern || i.skill || '';
+  return { tool: d.tool_name, target: String(target).slice(0, 300), rule: ruleForDenial(d) };
+}
+
+function buildSystemPrompt({ project, dirs, memories, brainText, skillsHint, language, autoLearn }) {
+  const out = [];
+  out.push('# Contexto preparado pelo CLAUDIO');
+  out.push(`Projeto ativo: ${project.name}`);
+  out.push(`Diretório principal: ${project.path}`);
+  const extra = dirs.filter((d) => d !== project.path);
+  out.push('Regras de diretório:');
+  out.push(`- Trabalhe apenas no diretório principal${extra.length ? ' e nos diretórios autorizados: ' + extra.join('; ') : ''}.`);
+  out.push('- Consulte primeiro a estrutura abaixo. Procure arquivos só quando ela não bastar e não repita buscas ou leituras já feitas nesta conversa.');
+  out.push('- Não acesse outros projetos nem pastas fora das listadas.');
+  if (project.description) out.push(`\nSobre o projeto: ${project.description.slice(0, 600)}`);
+  if (project.stack) out.push(`Tecnologias detectadas: ${project.stack}`);
+  if (project.structure) out.push(`\nEstrutura conhecida (gerada localmente${project.structure_at ? ' em ' + project.structure_at.slice(0, 10) : ''}):\n${project.structure}`);
+  if (memories && memories.length) out.push(`\nMemória do projeto (apenas o relevante para este pedido):\n${brainText}`);
+  if (skillsHint) out.push(`\n${skillsHint}`);
+  if (language && LANG_LINE[language]) out.push(`\n${LANG_LINE[language]}`);
+  if (autoLearn) {
+    out.push('\nSe esta tarefa produzir um fato duradouro sobre o projeto (decisão técnica, problema conhecido, funcionalidade concluída ou pendente, regra), termine a resposta com até duas linhas no formato <claudio-memoria tipo="decisao|problema|concluida|pendente|regra">frase curta</claudio-memoria>. Se não houver, não escreva nada disso.');
+  }
+  return out.join('\n');
+}
+
+class Runner extends EventEmitter {
+  constructor(deps) {
+    super();
+    Object.assign(this, deps); // db, settings, cli, projects, brain, skills, economy, usage, notify
+    this.active = new Map(); // runId -> { proc, state, conversationId, cancelled }
+  }
+
+  isRunning(conversationId) {
+    for (const r of this.active.values()) if (r.conversationId === conversationId) return true;
+    return false;
+  }
+
+  activeList() {
+    return [...this.active.entries()].map(([runId, r]) => ({ runId, conversationId: r.conversationId, projectId: r.projectId, phase: r.state.phase, detail: r.state.detail, startedAt: r.startedAt, scheduled: !!r.scheduleId }));
+  }
+
+  conversation(id) {
+    const c = this.db.get('SELECT * FROM conversations WHERE id = ?', id);
+    return c ? { ...c, sent_memory_ids: safeJson(c.sent_memory_ids, []) } : null;
+  }
+
+  createConversation(projectId, title, kind = 'chat') {
+    const now = nowIso();
+    const id = this.db.insert('INSERT INTO conversations(project_id, title, kind, created_at, updated_at) VALUES(?, ?, ?, ?, ?)',
+      projectId, clampStr(title || 'Nova conversa', 120), kind, now, now);
+    return this.conversation(id);
+  }
+
+  addMessage(conversationId, role, content, meta = {}, runId = null) {
+    const id = this.db.insert('INSERT INTO messages(conversation_id, run_id, role, content, meta, created_at) VALUES(?, ?, ?, ?, ?, ?)',
+      conversationId, runId, role, clampStr(content, 400000), JSON.stringify(meta), nowIso());
+    this.db.run('UPDATE conversations SET updated_at = ? WHERE id = ?', nowIso(), conversationId);
+    return { id, conversation_id: conversationId, run_id: runId, role, content, meta, created_at: nowIso() };
+  }
+
+  // Resolve perfil, skills, ferramentas, permissão e modelo de uma tarefa (precedência: tarefa > projeto > perfil > padrão).
+  resolveConfig(project, prompt, options, conversation) {
+    const profileId = options.profileId || project.profile_id;
+    const profile = profileId ? this.db.get('SELECT * FROM profiles WHERE id = ?', profileId) : null;
+    let skillMode = options.skillMode && options.skillMode !== 'inherit' ? options.skillMode
+      : project.skill_mode && project.skill_mode !== 'inherit' ? project.skill_mode
+        : profile ? profile.skill_mode : this.settings.get('economy.defaultSkillMode');
+    let selected = [];
+    if (Array.isArray(options.skills) && options.skills.length) selected = options.skills;
+    else if (project.skill_mode === 'selected' && project.skills.length) selected = project.skills;
+    else if (profile && profile.pack_id) selected = this.skills.packSkills(profile.pack_id);
+    if (skillMode === 'selected' && !selected.length) skillMode = 'default';
+    const toolsProfile = TOOL_PROFILES[options.toolsProfile] ? options.toolsProfile : profile && TOOL_PROFILES[profile.tools_profile] ? profile.tools_profile : this.settings.get('economy.defaultTools');
+    const permissionMode = PERMISSION_MODES[options.permissionMode] ? options.permissionMode : profile && PERMISSION_MODES[profile.permission_mode] ? profile.permission_mode : this.settings.get('economy.defaultPermission');
+
+    const unavailable = new Set(this.db.all('SELECT alias FROM model_status WHERE last_error_at IS NOT NULL AND (last_ok_at IS NULL OR last_error_at > last_ok_at)').map((r) => r.alias));
+    let escalate = !!options.escalate;
+    if (!escalate && conversation) {
+      const last = this.db.get('SELECT status FROM runs WHERE conversation_id = ? ORDER BY id DESC LIMIT 1', conversation.id);
+      escalate = !!(last && last.status === 'error');
+    }
+    let r = route(prompt, { settings: this.settings, project, profile, override: { model: options.model, effort: options.effort }, escalate, unavailable });
+    let toolsOut = toolsProfile; let skillOut = skillMode; let cacheKeep = null;
+
+    // Conversa com cache quente: trocar modelo, ferramentas ou skills recria o contexto inteiro.
+    // Ex.: 60 mil tokens relidos no Sonnet custam ~0,1×3; recriados no Haiku custam ~1,25×1 — 4× mais.
+    const warm = conversation && conversation.claude_session_id && conversation.updated_at
+      && Date.now() - Date.parse(conversation.updated_at) < (conversation.cache_ttl_min || 5) * 60000;
+    if (warm) {
+      const last = this.db.get("SELECT model_requested, model_used, tools_profile, skill_mode FROM runs WHERE conversation_id = ? AND status != 'error' ORDER BY id DESC LIMIT 1", conversation.id);
+      if (last) {
+        const kept = [];
+        if (!TOOL_PROFILES[options.toolsProfile] && last.tools_profile && last.tools_profile !== toolsOut) { toolsOut = last.tools_profile; kept.push('ferramentas'); }
+        if ((!options.skillMode || options.skillMode === 'inherit') && ['none', 'default'].includes(last.skill_mode) && last.skill_mode !== skillOut && !(skillOut === 'selected')) { skillOut = last.skill_mode; kept.push('skills'); }
+        const lastFam = family(last.model_used || last.model_requested);
+        if (r.source === 'auto' && !escalate && lastFam && lastFam !== r.model && !unavailable.has(lastFam)) {
+          cacheKeep = { from: r.model, to: lastFam, context: conversation.last_context_tokens || 0 };
+          r = { ...r, model: lastFam, source: 'cache', reason: `${lastFam[0].toUpperCase()}${lastFam.slice(1)} mantido — a conversa tem cache quente; trocar para ${r.model} recriaria ~${(conversation.last_context_tokens || 0).toLocaleString('pt-BR')} tokens de contexto` };
+          kept.push('modelo');
+        } else if (kept.length) r = { ...r, reason: `${r.reason}; mantidas as ${kept.join(' e ')} da conversa para não perder o cache` };
+      }
+    }
+    return { profile, skillMode: skillOut, selected, toolsProfile: toolsOut, permissionMode, route: r, cacheKeep };
+  }
+
+  buildArgs(cfg, { project, dirs, resumeId, systemPrompt, extraAllowed }) {
+    const args = ['-p', '--output-format', 'stream-json', '--verbose'];
+    if (this.settings.get('claude.partialMessages')) args.push('--include-partial-messages');
+    const allowed = [...new Set([...(project.allowed_tools || []), ...(extraAllowed || [])])].filter(Boolean);
+    if (allowed.length) args.push('--allowedTools', ...allowed);
+    const extra = dirs.filter((d) => d !== project.path);
+    if (extra.length) args.push('--add-dir', ...extra);
+    args.push('--model', cfg.route.model, '--effort', cfg.route.effort, '--permission-mode', cfg.permissionMode);
+    const tp = TOOL_PROFILES[cfg.toolsProfile];
+    let skillsOff = cfg.skillMode === 'none';
+    if (tp.tools) {
+      const list = [...tp.tools];
+      if (!skillsOff && list.length) list.push('Skill'); else skillsOff = true;
+      args.push('--tools', list.join(','));
+    }
+    const deny = [];
+    if (skillsOff) args.push('--disable-slash-commands');
+    else deny.push(...this.skills.denyRules(cfg.skillMode, cfg.selected));
+    // Subagentes multiplicam o consumo: bloqueados, a menos que liberados em Configurações › Economia.
+    if (!this.settings.get('economy.allowSubagents') && !(tp.tools && !tp.tools.includes('Agent'))) deny.push('Agent', 'Task');
+    if (deny.length) args.push('--settings', JSON.stringify({ permissions: { deny } }));
+    if (this.settings.get('claude.excludeDynamicSections')) args.push('--exclude-dynamic-system-prompt-sections');
+    if (resumeId) args.push('--resume', resumeId);
+    if (systemPrompt) args.push('--append-system-prompt', systemPrompt);
+    return { args, skillsOff };
+  }
+
+  // Ponto de entrada. options: { model, effort, skillMode, skills, toolsProfile, permissionMode, profileId, escalate }
+  async start({ projectId, conversationId, prompt, options = {}, scheduleId = null, extraAllowed = [], displayPrompt = null, kind = 'chat', fresh = false }) {
+    const project = this.projects.get(projectId);
+    if (!project) throw new Error('Projeto não encontrado.');
+    if (!project.exists) throw new Error(`A pasta do projeto não existe mais: ${project.path}`);
+    if (!this.cli.launcher) await this.cli.check();
+    if (!this.cli.launcher) throw new Error('O Claude Code não foi encontrado nesta máquina.');
+    prompt = String(prompt || '').trim();
+    if (!prompt) throw new Error('Escreva uma mensagem.');
+
+    let conv = conversationId ? this.conversation(conversationId) : null;
+    if (!conv) conv = this.createConversation(project.id, prompt.replace(/\s+/g, ' ').slice(0, 70), kind);
+    if (conv.project_id !== project.id) throw new Error('A conversa pertence a outro projeto.');
+    if (this.isRunning(conv.id)) throw new Error('Esta conversa já está executando uma tarefa.');
+
+    const cfg = this.resolveConfig(project, prompt, options, conv);
+    const dirs = this.projects.authorizedDirs(project);
+    const budget = Number(this.settings.get('economy.contextBudget')) || 1200;
+    const resumeId = !fresh && conv.claude_session_id ? conv.claude_session_id : null;
+
+    let systemPrompt; let finalPrompt = prompt; let sentIds = conv.sent_memory_ids; let skippedMemoryTokens = 0; let contextInfo;
+    const skillsHint = cfg.skillMode === 'selected' && cfg.selected.length ? `Skills liberadas para esta tarefa: ${cfg.selected.join(', ')}. As demais estão bloqueadas; não tente carregá-las.` : '';
+    if (resumeId && conv.system_prompt) {
+      // Mesmo contexto da primeira mensagem: mudar o system prompt invalidaria o cache da conversa inteira.
+      systemPrompt = conv.system_prompt;
+      const newNotes = this.brain.retrieve(project.id, prompt, Math.round(budget / 2), sentIds);
+      const already = this.brain.retrieve(project.id, prompt, budget, [], false).items.filter((m) => sentIds.includes(m.id));
+      skippedMemoryTokens = already.reduce((n, m) => n + estTokens(m.title.length + Math.min(m.content.length, 700) + 24), 0);
+      if (newNotes.items.length) {
+        finalPrompt = `[Contexto novo do projeto]\n${this.brain.format(newNotes.items)}\n\n[Pedido]\n${prompt}`;
+        sentIds = [...sentIds, ...newNotes.items.map((m) => m.id)];
+      }
+      contextInfo = { reused: true, notes: newNotes.items.map((m) => ({ id: m.id, title: m.title, category: m.category, why: m.why })), tokens: newNotes.tokens, skippedTokens: skippedMemoryTokens };
+    } else {
+      const picked = this.brain.retrieve(project.id, prompt, budget, []);
+      systemPrompt = buildSystemPrompt({ project, dirs, memories: picked.items, brainText: this.brain.format(picked.items), skillsHint,
+        language: this.settings.get('claude.responseLanguage'), autoLearn: this.settings.get('economy.autoLearn') });
+      sentIds = picked.items.map((m) => m.id);
+      if (conv.carry) finalPrompt = `[Resumo da conversa anterior]\n${conv.carry}\n\n[Pedido]\n${prompt}`;
+      contextInfo = { reused: false, notes: picked.items.map((m) => ({ id: m.id, title: m.title, category: m.category, why: m.why })), tokens: picked.tokens, systemTokens: estTokens(systemPrompt.length) };
+    }
+
+    const { args, skillsOff } = this.buildArgs(cfg, { project, dirs, resumeId, systemPrompt, extraAllowed });
+    const startedAt = nowIso();
+    const runId = this.db.insert(`INSERT INTO runs(conversation_id, project_id, schedule_id, prompt, level, model_requested, effort, route_reason, route_source, skill_mode, tools_profile, permission_mode, status, started_at)
+      VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?)`, conv.id, project.id, scheduleId, clampStr(displayPrompt || prompt, 4000), cfg.route.level, cfg.route.model, cfg.route.effort,
+      cfg.route.reason, cfg.route.source, skillsOff ? 'none' : cfg.skillMode, cfg.toolsProfile, cfg.permissionMode, startedAt);
+    const userMsg = this.addMessage(conv.id, displayPrompt ? 'system' : 'user', displayPrompt || prompt, {
+      route: cfg.route, toolsProfile: cfg.toolsProfile, permissionMode: cfg.permissionMode, skillMode: skillsOff ? 'none' : cfg.skillMode,
+      skills: cfg.selected, context: contextInfo, resumed: !!resumeId,
+    }, runId);
+    this.db.run('UPDATE conversations SET system_prompt = ?, sent_memory_ids = ?, carry = CASE WHEN ? THEN carry ELSE NULL END WHERE id = ?',
+      systemPrompt, JSON.stringify(sentIds), resumeId ? 1 : 0, conv.id);
+
+    const state = new RunState({ root: project.path });
+    let proc;
+    try { proc = this.cli.spawn(args, { cwd: project.path }); }
+    catch (e) {
+      this.db.run("UPDATE runs SET status = 'error', error = ?, finished_at = ? WHERE id = ?", String(e.message), nowIso(), runId);
+      throw e;
+    }
+    const entry = { proc, state, conversationId: conv.id, projectId: project.id, scheduleId, startedAt, cancelled: false, stderr: '', blocked: null };
+    this.active.set(runId, entry);
+    const send = (type, data = {}) => this.emit('event', { runId, conversationId: conv.id, projectId: project.id, scheduled: !!scheduleId, type, ...data });
+    send('start', { userMessage: userMsg, route: cfg.route, config: { toolsProfile: cfg.toolsProfile, permissionMode: cfg.permissionMode, skillMode: skillsOff ? 'none' : cfg.skillMode }, conversation: this.conversation(conv.id) });
+
+    const splitter = new LineSplitter((line) => {
+      let ev;
+      try { ev = JSON.parse(line); } catch { return; }
+      for (const u of state.push(ev)) {
+        if (u.type === 'init') this.onInit(entry, runId, ev, cfg);
+        if (u.type === 'rate_limit') {
+          const w = this.usage.recordRateLimit(u.info);
+          this.emit('event', { type: 'usage-window', runId });
+          if (w && w.status && w.status !== 'allowed') {
+            this.notify.add('limite', { level: w.status === 'rejected' ? 'error' : 'warn', title: w.status === 'rejected' ? 'Limite da assinatura atingido' : 'Limite da assinatura próximo',
+              body: w.resetsAt ? `Informado pelo Claude Code. A janela reinicia às ${new Date(w.resetsAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}.` : 'Informado pelo Claude Code.', onceKey: `limite-${w.status}-${w.resetsAt}`, link: { view: 'consumo' } });
+          }
+        }
+        send(u.type, u);
+      }
+    });
+    proc.stdout.setEncoding('utf8');
+    proc.stdout.on('data', (d) => splitter.feed(d));
+    proc.stderr.setEncoding('utf8');
+    proc.stderr.on('data', (d) => { entry.stderr = (entry.stderr + d).slice(-6000); });
+    proc.on('error', (e) => { entry.stderr += `\n${e.message}`; });
+    proc.on('close', (code) => { splitter.flush(); this.finish(runId, entry, code, { project, dirs, cfg, conv, prompt: displayPrompt || prompt, skippedMemoryTokens, skillMode: skillsOff ? 'none' : cfg.skillMode }); });
+    proc.stdin.on('error', () => { /* processo pode fechar antes */ });
+    proc.stdin.end(finalPrompt, 'utf8');
+    return { runId, conversationId: conv.id };
+  }
+
+  onInit(entry, runId, ev, cfg) {
+    const s = entry.state;
+    if (this.settings.get('claude.blockPaidApi') && s.apiKeySource && s.apiKeySource !== 'none') {
+      entry.blocked = `Execução interrompida: o Claude Code informou cobrança por chave de API (${s.apiKeySource}). O bloqueio de API paga está ativo em Configurações.`;
+      entry.cancelled = true;
+      killTree(entry.proc.pid);
+      return;
+    }
+    try { this.skills.reconcile(s.initSkills, s.initPlugins); } catch { /* lista opcional */ }
+    if (s.model) {
+      this.db.run(`INSERT INTO model_status(alias, resolved, last_ok_at) VALUES(?, ?, ?) ON CONFLICT(alias) DO UPDATE SET resolved = excluded.resolved`, cfg.route.model, s.model, null);
+      this.db.run('UPDATE runs SET model_used = ?, session_id = ?, api_key_source = ? WHERE id = ?', s.model, s.sessionId, s.apiKeySource, runId);
+    }
+  }
+
+  finish(runId, entry, code, ctx) {
+    this.active.delete(runId);
+    const { state } = entry;
+    const s = state.summary();
+    const { project, dirs, cfg, conv, prompt, skippedMemoryTokens } = ctx;
+    const denials = state.denials().map(describeDenial);
+    const { clean, items } = extractMemories(state.finalText() || s.resultText);
+    let status; let error = null;
+    if (entry.blocked) { status = 'error'; error = entry.blocked; }
+    else if (entry.cancelled) status = 'cancelled';
+    else if (!state.result) { status = 'error'; error = this.explainFailure(entry.stderr, code); }
+    else if (s.isError) { status = 'error'; error = this.explainFailure((s.resultText || '') + '\n' + entry.stderr, code, s); }
+    else if (denials.length) status = 'waiting_permission';
+    else status = 'success';
+
+    const u = s.usage;
+    const last = state.lastUsage || {};
+    const contextTokens = (last.input_tokens || 0) + (last.cache_creation_input_tokens || 0) + (last.cache_read_input_tokens || 0);
+    const model = state.model || cfg.route.model;
+    this.db.run(`UPDATE runs SET status = ?, finished_at = ?, duration_ms = ?, model_used = ?, input_tokens = ?, output_tokens = ?, cache_create_tokens = ?, cache_read_tokens = ?,
+      base_context = ?, cost_usd = ?, num_turns = ?, session_id = ?, error = ?, denials = ?, tool_counts = ?, files_read = ?, files_edited = ?, commands = ?, skills_used = ? WHERE id = ?`,
+    status, nowIso(), s.durationMs || Date.now() - Date.parse(entry.startedAt), model, u.input, u.output, u.cacheCreate, u.cacheRead, state.baseContext,
+    s.costUsd, s.numTurns, state.sessionId, error ? redact(error).slice(0, 2000) : null, JSON.stringify(denials), JSON.stringify(s.toolCounts),
+    JSON.stringify(s.filesRead.slice(0, 200)), JSON.stringify(s.filesEdited.slice(0, 200)), JSON.stringify(s.commands.slice(0, 50)), JSON.stringify(s.skills), runId);
+
+    if (state.sessionId && state.result) {
+      this.db.run('UPDATE conversations SET claude_session_id = ?, last_model = ?, last_context_tokens = ?, cache_ttl_min = ?, updated_at = ? WHERE id = ?',
+        state.sessionId, model, contextTokens, u.ttl1h ? 60 : 5, nowIso(), conv.id);
+    }
+    if (state.model && status !== 'error') this.db.run('UPDATE model_status SET last_ok_at = ? WHERE alias = ?', nowIso(), cfg.route.model);
+    if (status === 'error' && /model|modelo/i.test(error || '') && /not (found|available|supported)|invalid|indispon|unknown/i.test(error || '')) {
+      this.db.run(`INSERT INTO model_status(alias, last_error_at, last_error) VALUES(?, ?, ?) ON CONFLICT(alias) DO UPDATE SET last_error_at = excluded.last_error_at, last_error = excluded.last_error`, cfg.route.model, nowIso(), error.slice(0, 300));
+    }
+    if (s.modelUsage) this.economy.learnPrices(s.modelUsage);
+
+    // Cérebro: resumo local de alterações + aprendizados sugeridos.
+    let suggested = [];
+    try {
+      if (s.filesEdited.length && status !== 'error') this.brain.addSessionSummary(project.id, { prompt, filesEdited: s.filesEdited, commands: s.commands, resultText: clean, runId });
+      if (items.length && this.settings.get('economy.autoLearn')) suggested = this.brain.addSuggestions(project.id, items);
+    } catch (e) { /* memória é complementar; não derruba a execução */ }
+
+    let econ = { waste: [], savings: [] };
+    try {
+      const packSkills = cfg.selected || [];
+      const skillTokens = (name) => { const r = this.db.get('SELECT body_tokens FROM skills WHERE official_name = ? OR name = ?', name, name); return r ? r.body_tokens : 0; };
+      econ = this.economy.recordRun({ id: runId, project_id: project.id, model_requested: cfg.route.model, route_source: cfg.route.source, skill_mode: ctx.skillMode, tools_profile: cfg.toolsProfile },
+        state, { root: project.path, dirs, packSkills, skillTokens, contextTokens, skippedMemoryTokens });
+      const keep = cfg.cacheKeep;
+      if (keep && keep.context > 0 && status !== 'error') {
+        const saved = ((this.economy.priceIn(keep.from) * 1.25 - this.economy.priceIn(keep.to) * 0.1) * keep.context) / 1e6;
+        if (saved > 0) this.economy.add('saving', 'cache_preservado', { runId, projectId: project.id, tokens: keep.context, cost: saved, basis: 'estimado',
+          detail: `O seletor escolheria ${keep.from}, mas a conversa estava com cache quente em ${keep.to}. Reler ${keep.context.toLocaleString('pt-BR')} tokens do cache em vez de recriá-los em outro modelo.` });
+      }
+    } catch (e) { /* idem */ }
+
+    const content = status === 'error' ? (clean || '') : clean;
+    const msg = this.addMessage(conv.id, 'assistant', content, {
+      status, error, model, steps: state.steps.map(({ msgId, ...rest }) => rest), usage: u, costUsd: s.costUsd, durationMs: s.durationMs, numTurns: s.numTurns,
+      denials, suggested: suggested.map((m) => ({ id: m.id, title: m.title, category: m.category })), waste: econ.waste.length, contextTokens, baseContext: state.baseContext,
+      filesEdited: s.filesEdited, cacheTtl: u.ttl1h ? 60 : 5,
+    }, runId);
+
+    // Notificações
+    const total = u.input + u.output + u.cacheCreate + u.cacheRead;
+    const title = conv.title.slice(0, 60);
+    if (status === 'success') this.notify.add(entry.scheduleId ? 'agendamento' : 'tarefa', { title: entry.scheduleId ? `Agendamento concluído: ${title}` : 'Tarefa concluída', body: entry.scheduleId ? clean.slice(0, 180) : title, level: 'success', link: { view: 'chat', conversationId: conv.id } });
+    else if (status === 'waiting_permission') this.notify.add('tarefa', { title: 'O Claude aguarda sua autorização', body: denials.map((d) => `${d.tool} ${d.target}`).join(' · ').slice(0, 200), level: 'warn', link: { view: 'chat', conversationId: conv.id } });
+    else if (status === 'error') {
+      const kind = /ENOTFOUND|ECONNRESET|ETIMEDOUT|network|conex|internet|fetch failed|getaddrinfo/i.test(error || '') ? 'conexao' : 'erro';
+      this.notify.add(kind, { title: kind === 'conexao' ? 'Sem conexão com o Claude' : 'A tarefa terminou com erro', body: (error || '').slice(0, 240), level: 'error', link: { view: 'chat', conversationId: conv.id } });
+    }
+    if (total > this.settings.get('alerts.runTokens')) this.notify.add('consumo', { title: 'Tarefa com consumo alto', body: `${total.toLocaleString('pt-BR')} tokens em "${title}".`, level: 'warn', link: { view: 'consumo' } });
+
+    this.emit('event', { runId, conversationId: conv.id, projectId: project.id, scheduled: !!entry.scheduleId, type: 'done', status, message: msg, conversation: this.conversation(conv.id) });
+    this.emit('finished', { runId, status, conversationId: conv.id, scheduleId: entry.scheduleId, text: clean, error });
+    this.usage.scan().then(() => {
+      const cost = this.usage.todayCost();
+      const limit = this.settings.get('alerts.dailyCost');
+      if (limit > 0 && cost > limit) this.notify.add('consumo', { title: 'Consumo do dia acima do alerta', body: `Equivalente em API hoje: US$ ${cost.toFixed(2)} (estimado; não é cobrança da assinatura).`, level: 'warn', onceKey: 'daily-cost', link: { view: 'consumo' } });
+      this.emit('event', { type: 'usage-updated' });
+    }).catch(() => {});
+  }
+
+  explainFailure(text, code, s) {
+    const t = redact(String(text || '')).trim();
+    if (/not logged in|login|authenticat|unauthorized|401|invalid api key|OAuth/i.test(t)) return 'O Claude Code não está autenticado. Abra um terminal, rode "claude" e faça login com sua conta.';
+    if (/rate limit|usage limit|limit reached|429/i.test(t)) return 'Limite de uso da assinatura atingido. Aguarde a janela reiniciar (veja Consumo).';
+    if (/ENOTFOUND|ECONNRESET|ETIMEDOUT|getaddrinfo|fetch failed|network/i.test(t)) return 'Sem conexão com o servidor do Claude. Verifique a internet e tente de novo.';
+    if (s && s.subtype === 'error_max_turns') return 'A tarefa parou no limite de etapas do Claude Code.';
+    const lines = t.split(/\r?\n/).filter(Boolean).slice(-4).join('\n');
+    return lines ? lines.slice(0, 900) : `O Claude Code terminou sem resposta (código ${code}).`;
+  }
+
+  async cancel(runId) {
+    const entry = this.active.get(runId);
+    if (!entry) return false;
+    entry.cancelled = true;
+    await killTree(entry.proc.pid);
+    return true;
+  }
+
+  cancelAll() { for (const id of this.active.keys()) this.cancel(id); }
+
+  // Autoriza o que foi negado e continua a mesma sessão.
+  async authorize(conversationId, { rules, always }) {
+    const conv = this.conversation(conversationId);
+    if (!conv) throw new Error('Conversa não encontrada');
+    const clean = [...new Set((rules || []).map(String).filter((r) => r && r.length < 500))];
+    if (!clean.length) throw new Error('Nada para autorizar.');
+    if (always) {
+      const p = this.projects.get(conv.project_id);
+      this.projects.update(p.id, { allowed_tools: [...new Set([...p.allowed_tools, ...clean])] });
+    }
+    const lastRun = this.db.get('SELECT * FROM runs WHERE conversation_id = ? ORDER BY id DESC LIMIT 1', conversationId);
+    const options = lastRun ? { model: lastRun.model_requested, effort: lastRun.effort, toolsProfile: lastRun.tools_profile, permissionMode: lastRun.permission_mode, skillMode: lastRun.skill_mode } : {};
+    return this.start({ projectId: conv.project_id, conversationId, prompt: `Autorizei: ${clean.join(', ')}. Continue a tarefa de onde parou, sem refazer o que já foi feito.`,
+      displayPrompt: `Autorização ${always ? 'permanente' : 'para esta tarefa'}: ${clean.join(', ')}`, options, extraAllowed: clean });
+  }
+
+  // Abre conversa nova levando um resumo local (sem IA) da anterior.
+  continueFresh(conversationId) {
+    const conv = this.conversation(conversationId);
+    if (!conv) throw new Error('Conversa não encontrada');
+    const msgs = this.db.all("SELECT role, content FROM messages WHERE conversation_id = ? AND role IN ('user','assistant') ORDER BY id DESC LIMIT 12", conversationId).reverse();
+    const runs = this.db.all('SELECT files_edited FROM runs WHERE conversation_id = ?', conversationId);
+    const files = [...new Set(runs.flatMap((r) => safeJson(r.files_edited, [])))].slice(0, 25);
+    const lines = [];
+    const asks = msgs.filter((m) => m.role === 'user').map((m) => m.content.replace(/\s+/g, ' ').slice(0, 220));
+    if (asks.length) lines.push('Pedidos anteriores:\n' + asks.map((a) => `- ${a}`).join('\n'));
+    const lastAnswer = [...msgs].reverse().find((m) => m.role === 'assistant' && m.content);
+    if (lastAnswer) lines.push('Última resposta (resumo):\n' + lastAnswer.content.replace(/\s+/g, ' ').slice(0, 900));
+    if (files.length) lines.push('Arquivos alterados: ' + files.join(', '));
+    const carry = lines.join('\n\n').slice(0, 4000);
+    const fresh = this.createConversation(conv.project_id, `${conv.title.replace(/ \(continuação\)$/, '')} (continuação)`);
+    this.db.run('UPDATE conversations SET carry = ? WHERE id = ?', carry, fresh.id);
+    this.addMessage(fresh.id, 'local', `Continuação de "${conv.title}". O resumo abaixo vai junto com a primeira mensagem (montado localmente, sem custo).\n\n${carry}`, { carry: true, from: conversationId });
+    return this.conversation(fresh.id);
+  }
+}
+
+module.exports = { Runner, buildSystemPrompt, ruleForDenial, describeDenial, TOOL_PROFILES, PERMISSION_MODES };

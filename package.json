@@ -1,0 +1,74 @@
+{
+  "name": "claudio",
+  "productName": "CLAUDIO",
+  "version": "1.0.0",
+  "description": "Central desktop de controle, produtividade e economia do Claude Code",
+  "main": "src/main/main.js",
+  "private": true,
+  "author": "DumTech",
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "electron .",
+    "test": "node tests/run.mjs",
+    "e2e": "node tools/e2e-real.mjs",
+    "shots": "electron . --user-data=.shots/perfil --shots=.shots/capturas --light",
+    "icon": "electron tools/make-icon.js",
+    "dist": "electron-builder --win nsis --config.directories.output=%LOCALAPPDATA%/claudio-build && node tools/copy-installer.js"
+  },
+  "dependencies": {
+    "electron-updater": "^6.3.9"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.dumtech.claudio",
+    "productName": "CLAUDIO",
+    "copyright": "DumTech",
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Eric1Oliveira",
+        "repo": "claudio"
+      }
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "package.json",
+      "!src/main/shots.js"
+    ],
+    "asar": true,
+    "asarUnpack": [
+      "src/main/workers/**"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "executableName": "CLAUDIO"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "CLAUDIO",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "artifactName": "CLAUDIO-Setup-${version}.exe",
+      "deleteAppDataOnUninstall": false
+    }
+  }
+}
