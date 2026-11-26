@@ -27,7 +27,7 @@ const { Settings } = src('services/settings.js');
 const { Brain } = src('services/brain.js');
 const { Economy } = src('services/economy.js');
 const { Skills } = src('services/skills.js');
-const { buildSystemPrompt, ruleForDenial } = src('claude/runner.js');
+const { buildStaticPrompt, buildContext, shouldStartFresh, keepWarmModel, ruleForDenial } = src('claude/runner.js');
 const { scanStructure, isInside } = src('services/projects.js');
 
 function feed(file) {
@@ -186,6 +186,45 @@ t('seletor mantém o modelo da conversa com cache quente', () => {
   eq(manual.route.model, 'opus');
 });
 
+t('conta cada chamada à API uma vez (eventos por bloco)', () => {
+  const st = new RunState();
+  const u = { input_tokens: 2, cache_creation_input_tokens: 100, cache_read_input_tokens: 5000, output_tokens: 9 };
+  st.push({ type: 'assistant', message: { id: 'm1', usage: u, content: [{ type: 'text', text: 'a' }] } });
+  st.push({ type: 'assistant', message: { id: 'm1', usage: u, content: [{ type: 'tool_use', id: 't1', name: 'Read', input: {} }] } });
+  st.push({ type: 'assistant', message: { id: 'm2', usage: { ...u, cache_read_input_tokens: 5100 }, content: [] } });
+  st.push({ type: 'assistant', parent_tool_use_id: 't9', message: { id: 'sub', usage: u, content: [] } });
+  eq(st.calls.map((c) => c.cr), [5000, 5100]);
+});
+t('conectores MCP ficam fora por padrão (cache estável)', () => {
+  const { Runner } = src('claude/runner.js');
+  const runner = new Runner({ db, settings, skills: new Skills(db) });
+  const cfg = { route: { model: 'haiku', effort: 'low' }, permissionMode: 'default', toolsProfile: 'leitura', skillMode: 'none', selected: [] };
+  const ctx = { project: { path: 'C:\\p', allowed_tools: [] }, dirs: ['C:\\p'] };
+  const a = runner.buildArgs(cfg, ctx).args;
+  ok(a.includes('--strict-mcp-config') && a.includes('--exclude-dynamic-system-prompt-sections'));
+  settings.set('claude.loadMcp', true);
+  ok(!runner.buildArgs(cfg, ctx).args.includes('--strict-mcp-config'), 'ligado, não passa a opção');
+  settings.set('claude.loadMcp', false);
+  const dev = runner.buildArgs({ ...cfg, toolsProfile: 'dev' }, ctx).args;
+  eq(dev[dev.indexOf('--tools') + 1], 'Read,Grep,Glob,Edit,Write,Bash,PowerShell,WebFetch,WebSearch');
+  const full = runner.buildArgs({ ...cfg, toolsProfile: 'completo' }, ctx).args;
+  ok(JSON.parse(full[full.indexOf('--settings') + 1]).permissions.deny.includes('AskUserQuestion'), 'pergunta interativa bloqueada');
+});
+t('mede cache perdido chamada a chamada (números reais) e ignora execução saudável', () => {
+  const fake = (calls) => ({ summary: () => ({ skills: [], usage: { input: 0, cacheCreate: 0, cacheRead: 0, output: 0 }, costUsd: 0, numTurns: calls.length }),
+    model: 'opus', tools: new Map(), baseContext: calls[0].ctx, calls });
+  const run = { id: null, project_id: pid, model_requested: 'opus', route_source: 'manual', skill_mode: 'selected', tools_profile: 'completo' };
+  const count = () => db.get("SELECT COUNT(*) n, COALESCE(SUM(tokens), 0) t FROM economy_events WHERE kind = 'cache_perdido'");
+  const before = count();
+  economy.recordRun(run, fake([{ cr: 15229, cc: 101, ctx: 15330 }, { cr: 15330, cc: 171, ctx: 15501 }]), { warmContext: 15250 });
+  eq(count().n, before.n, 'saudável não gera alerta');
+  // Sessão 1981fdaf, 10:13:16–10:13:29: as duas primeiras chamadas regravaram tudo.
+  economy.recordRun(run, fake([{ cr: 12002, cc: 121412, ctx: 133962 }, { cr: 12771, cc: 122190, ctx: 135509 }, { cr: 135509, cc: 600, ctx: 136109 }]), { warmContext: 130558 });
+  const after = count();
+  eq(after.n, before.n + 1);
+  eq(after.t - before.t, (130558 - 12002) + (133962 - 12771));
+});
+
 console.log('diversos');
 t('frontmatter de skill (bloco e aspas)', () => {
   const fm = parseFrontmatter('---\nname: foo\ndescription: >\n  linha um\n  linha dois\nlicense: MIT\n---\ncorpo');
@@ -196,9 +235,26 @@ t('oculta credenciais em logs', () => {
   ok(!redact('erro sk-ant-api03-abcdefghijklmnop').includes('abcdefgh'));
   ok(!redact('Authorization: Bearer abcdefghijklmnopqrstuv').includes('abcdefghijklmnop'));
 });
-t('system prompt traz regras de diretório e estrutura', () => {
-  const sp = buildSystemPrompt({ project: { name: 'X', path: 'C:\\x', structure: 'src/ (3)', stack: 'Node.js' }, dirs: ['C:\\x', 'D:\\libs'], memories: [], skillsHint: '', language: 'pt-BR', autoLearn: true });
-  ok(sp.includes('C:\\x') && sp.includes('D:\\libs') && sp.includes('src/ (3)') && sp.includes('português') && sp.includes('claudio-memoria'));
+t('contexto do projeto traz regras de diretório e estrutura; system prompt é igual entre projetos', () => {
+  const c = buildContext({ project: { name: 'X', path: 'C:\\x', structure: 'src/ (3)', stack: 'Node.js' }, dirs: ['C:\\x', 'D:\\libs'], memories: [], skillsHint: '' });
+  ok(c.includes('C:\\x') && c.includes('D:\\libs') && c.includes('src/ (3)') && c.startsWith('<claudio-contexto>'));
+  const sp = buildStaticPrompt({ language: 'pt-BR', autoLearn: true });
+  ok(sp.includes('português') && sp.includes('claudio-memoria') && !sp.includes('C:\\x'), 'nada específico do projeto no system prompt');
+  eq(buildStaticPrompt({ language: 'pt-BR', autoLearn: true }), sp);
+});
+t('conversa fria e grande começa sessão nova; quente, pequena ou autorização não', () => {
+  const st = { get: (k) => ({ 'economy.freshWhenCold': true, 'economy.freshColdTokens': 40000 })[k] };
+  ok(shouldStartFresh({ resumeId: 's', warm: false, lastContext: 112218, extraAllowed: [], settings: st }));
+  ok(!shouldStartFresh({ resumeId: 's', warm: true, lastContext: 112218, extraAllowed: [], settings: st }), 'quente');
+  ok(!shouldStartFresh({ resumeId: 's', warm: false, lastContext: 20000, extraAllowed: [], settings: st }), 'pequena');
+  ok(!shouldStartFresh({ resumeId: 's', warm: false, lastContext: 112218, extraAllowed: ['Write'], settings: st }), 'autorização');
+  ok(!shouldStartFresh({ resumeId: null, warm: false, lastContext: 112218, extraAllowed: [], settings: st }), 'sem sessão');
+});
+t('mantém o modelo quente só quando trocar sairia mais caro e nunca segura upgrade', () => {
+  ok(keepWarmModel({ lastFam: 'opus', next: 'haiku', level: 'simples', context: 120000 }), 'Opus com 120 mil: reler compensa');
+  ok(!keepWarmModel({ lastFam: 'opus', next: 'haiku', level: 'simples', context: 20000 }), 'Opus com 20 mil: Haiku sai mais barato');
+  ok(!keepWarmModel({ lastFam: 'haiku', next: 'opus', level: 'complexo', context: 120000 }), 'upgrade passa');
+  ok(keepWarmModel({ lastFam: 'opus', next: 'sonnet', level: 'comum', context: 60000 }));
 });
 t('regra de autorização a partir da negação', () => {
   eq(ruleForDenial({ tool_name: 'Bash', tool_input: { command: 'npm test' } }), 'Bash(npm test)');

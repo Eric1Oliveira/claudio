@@ -38,14 +38,18 @@ Cada pedido abre o Claude Code em modo não interativo (`claude -p --output-form
 | Mecanismo | O que faz |
 |---|---|
 | Seletor de modelo | Regras locais (sem IA) mandam pedidos simples ao Haiku, alterações ao Sonnet e arquitetura ao Opus, e mostram o motivo da escolha. |
-| Seletor ciente do cache | Numa conversa com cache quente, mantém modelo, ferramentas e skills. Trocar recriaria o contexto inteiro; Sonnet relido sai ~4× mais barato que o mesmo contexto recriado no Haiku. |
+| Seletor ciente do cache | Numa conversa com cache quente, mantém ferramentas e skills, e mantém o modelo só quando trocar sairia mais caro (regravar o contexto no novo modelo contra as chamadas típicas do pedido). Nunca segura uma troca para um modelo mais forte. A escolha manual de modelo vale para a mensagem enviada; depois o automático assume. |
+| Conectores MCP desligados | `--strict-mcp-config` por padrão. Os conectores do claude.ai conectam no meio de cada processo `-p` e mudam a lista de ferramentas, o que fazia a 1ª e a 2ª chamada de cada resposta regravarem a conversa inteira (medido: ~49% do consumo de um dia de uso). |
+| System prompt igual em todas as conversas | O contexto do projeto vai na primeira mensagem, como o Claude Code faz com o CLAUDE.md, e `--exclude-dynamic-system-prompt-sections` tira os dados da máquina do system prompt. Conversas novas releem do cache o início gravado por outras, até de outros projetos (medido: 1ª resposta do teste real de US$ 0,023 para 0,009). |
+| Conversa fria vira sessão nova | Depois de 1 h parada o cache expira. Acima de 40 mil tokens, em vez de regravar tudo, o Claude começa uma sessão nova com resumo local dos pedidos, da última resposta e dos arquivos tocados. |
+| Memória automática desligada | O Claude Code não carrega o índice de memórias da pasta (3 a 6 mil tokens por chamada, medido); a memória do projeto vem pelo cérebro. |
 | Cérebro por orçamento | Envia só as notas relacionadas ao pedido (busca FTS5), dentro de um limite de tokens. Notas já enviadas na conversa não se repetem. |
-| Contexto congelado | Ao continuar, o system prompt é exatamente o da primeira mensagem, para não invalidar o cache. |
+| Contexto congelado | Ao continuar, o system prompt e a sessão são os mesmos, para não invalidar o cache. |
 | Estrutura local | A árvore do projeto é lida sem IA e entregue ao Claude, que não precisa sair procurando arquivo. |
 | Skills sob demanda | Modo "Nenhuma" remove a lista de skills da sessão (medido: ~32 mil → ~16 mil tokens de contexto inicial). Modo "Selecionadas" bloqueia as demais por regra de permissão. |
-| Ferramentas por perfil | "Só conversa", "Somente leitura", "Ler e editar" e "Todas" mudam o conjunto de ferramentas (e o tamanho do contexto). |
+| Ferramentas por perfil | "Só conversa", "Somente leitura", "Ler e editar", "Desenvolvimento" (padrão: leitura, edição, terminal e web) e "Todas". Cada ferramenta pesa em toda chamada (medido: TodoWrite +2,4 mil tokens; as 26 de "Todas" +2,8 mil sobre as de desenvolvimento). A pergunta interativa fica bloqueada: sem terminal ela só travava a tarefa. |
 | Atalhos sem IA | Abrir pasta, VS Code, git status, git log e estrutura saem com 0 tokens. |
-| Detector de desperdício | Aponta leitura repetida, busca duplicada, verificação repetida sem alteração, acesso fora do projeto, contexto inicial grande e conversa longa. |
+| Detector de desperdício | Aponta cache perdido (medido chamada a chamada), leitura repetida, busca duplicada, verificação repetida sem alteração, acesso fora do projeto, contexto inicial grande e conversa longa. |
 
 Toda economia exibida diz a base: **medido** (comparação de execuções reais) ou **estimado** (com a suposição escrita ao lado).
 

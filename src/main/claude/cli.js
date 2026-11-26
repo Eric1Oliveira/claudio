@@ -113,7 +113,7 @@ class ClaudeCli {
   spawn(args, opts) {
     if (!this.launcher) throw new Error('Claude Code não encontrado');
     return spawn(this.launcher.command, [...this.launcher.prefixArgs, ...args], {
-      cwd: opts.cwd, env: this.env(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+      cwd: opts.cwd, env: { ...this.env(), ...(opts.env || {}) }, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
     });
   }
 }

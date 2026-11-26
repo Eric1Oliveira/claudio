@@ -6,15 +6,21 @@ const { EventEmitter } = require('events');
 const { RunState, LineSplitter, extractMemories } = require('./stream');
 const { killTree } = require('./cli');
 const { route } = require('../services/router');
-const { family } = require('../services/economy');
+const { family, FAMILY_PRICE } = require('../services/economy');
 const { nowIso, safeJson, redact, clampStr, estTokens } = require('../util');
 
+// Cada ferramenta pesa no contexto de toda chamada (medido no 2.1.156: TodoWrite +2,4 mil tokens,
+// WebFetch+WebSearch +1 mil, as 26 do "completo" +2,8 mil sobre as 7 de desenvolvimento).
 const TOOL_PROFILES = {
   conversa: { label: 'Só conversa', tools: [] },
   leitura: { label: 'Somente leitura', tools: ['Read', 'Grep', 'Glob'] },
   edicao: { label: 'Ler e editar', tools: ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'NotebookEdit'] },
+  dev: { label: 'Desenvolvimento', tools: ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash', 'PowerShell', 'WebFetch', 'WebSearch'] },
   completo: { label: 'Todas as ferramentas', tools: null },
 };
+const TIER = { haiku: 1, sonnet: 2, opus: 3 };
+// Chamadas e saída típicas por nível, para comparar manter o modelo quente com trocar.
+const TYPICAL = { simples: { calls: 2, out: 800 }, comum: { calls: 5, out: 2500 }, complexo: { calls: 10, out: 6000 } };
 const PERMISSION_MODES = {
   default: 'Pedir autorização',
   acceptEdits: 'Aceitar edições',
@@ -41,9 +47,22 @@ function describeDenial(d) {
   return { tool: d.tool_name, target: String(target).slice(0, 300), rule: ruleForDenial(d) };
 }
 
-function buildSystemPrompt({ project, dirs, memories, brainText, skillsHint, language, autoLearn }) {
-  const out = [];
-  out.push('# Contexto preparado pelo CLAUDIO');
+// Instruções iguais em todas as conversas. Um system prompt idêntico é relido do cache entre conversas
+// e projetos (medido: conversa nova em outra pasta releu 14 mil tokens a 0,1× em vez de gravar a 1,25×).
+function buildStaticPrompt({ language, autoLearn }) {
+  const out = ['# CLAUDIO',
+    'O contexto do projeto (pasta, regras de diretório, estrutura e memória) vem no início da primeira mensagem, em <claudio-contexto>. Siga essas regras.',
+    'Não há terminal interativo: se precisar de uma decisão do usuário, pergunte em uma linha no fim da resposta e pare.'];
+  if (language && LANG_LINE[language]) out.push(LANG_LINE[language]);
+  if (autoLearn) {
+    out.push('Se uma tarefa produzir um fato duradouro sobre o projeto (decisão técnica, problema conhecido, funcionalidade concluída ou pendente, regra), termine a resposta com até duas linhas no formato <claudio-memoria tipo="decisao|problema|concluida|pendente|regra">frase curta</claudio-memoria>. Se não houver, não escreva nada disso.');
+  }
+  return out.join('\n');
+}
+
+// Contexto do projeto: vai na primeira mensagem da sessão, como o próprio Claude Code faz com o CLAUDE.md.
+function buildContext({ project, dirs, memories, brainText, skillsHint }) {
+  const out = ['<claudio-contexto>'];
   out.push(`Projeto ativo: ${project.name}`);
   out.push(`Diretório principal: ${project.path}`);
   const extra = dirs.filter((d) => d !== project.path);
@@ -56,11 +75,27 @@ function buildSystemPrompt({ project, dirs, memories, brainText, skillsHint, lan
   if (project.structure) out.push(`\nEstrutura conhecida (gerada localmente${project.structure_at ? ' em ' + project.structure_at.slice(0, 10) : ''}):\n${project.structure}`);
   if (memories && memories.length) out.push(`\nMemória do projeto (apenas o relevante para este pedido):\n${brainText}`);
   if (skillsHint) out.push(`\n${skillsHint}`);
-  if (language && LANG_LINE[language]) out.push(`\n${LANG_LINE[language]}`);
-  if (autoLearn) {
-    out.push('\nSe esta tarefa produzir um fato duradouro sobre o projeto (decisão técnica, problema conhecido, funcionalidade concluída ou pendente, regra), termine a resposta com até duas linhas no formato <claudio-memoria tipo="decisao|problema|concluida|pendente|regra">frase curta</claudio-memoria>. Se não houver, não escreva nada disso.');
-  }
+  out.push('</claudio-contexto>');
   return out.join('\n');
+}
+
+// Conversa fria e grande: retomar regravaria o contexto inteiro a 1,25×; uma sessão nova com resumo
+// local custa só o início (relido do cache) mais o resumo. Autorizações continuam na mesma sessão.
+function shouldStartFresh({ resumeId, warm, lastContext, extraAllowed, settings }) {
+  if (!resumeId || warm || (extraAllowed && extraAllowed.length)) return false;
+  if (!settings.get('economy.freshWhenCold')) return false;
+  return (lastContext || 0) > (Number(settings.get('economy.freshColdTokens')) || 40000);
+}
+
+// Manter o modelo quente só vale quando o automático pediria um mais barato e a troca sairia mais cara
+// (regravar o contexto no novo modelo + chamadas e saída típicas do nível). Nunca segura um upgrade.
+function keepWarmModel({ lastFam, next, level, context }) {
+  if (!TIER[lastFam] || !TIER[next] || TIER[next] >= TIER[lastFam]) return false;
+  const { calls, out } = TYPICAL[level] || TYPICAL.comum;
+  const pl = FAMILY_PRICE[lastFam]; const pn = FAMILY_PRICE[next];
+  const keep = calls * context * 0.1 * pl + out * 5 * pl;
+  const change = context * 1.25 * pn + (calls - 1) * context * 0.1 * pn + out * 5 * pn;
+  return keep <= change;
 }
 
 class Runner extends EventEmitter {
@@ -133,14 +168,16 @@ class Runner extends EventEmitter {
         if (!TOOL_PROFILES[options.toolsProfile] && last.tools_profile && last.tools_profile !== toolsOut) { toolsOut = last.tools_profile; kept.push('ferramentas'); }
         if ((!options.skillMode || options.skillMode === 'inherit') && ['none', 'default'].includes(last.skill_mode) && last.skill_mode !== skillOut && !(skillOut === 'selected')) { skillOut = last.skill_mode; kept.push('skills'); }
         const lastFam = family(last.model_used || last.model_requested);
-        if (r.source === 'auto' && !escalate && lastFam && lastFam !== r.model && !unavailable.has(lastFam)) {
+        if (r.source === 'auto' && !escalate && lastFam && lastFam !== r.model && !unavailable.has(lastFam)
+          && keepWarmModel({ lastFam, next: r.model, level: r.level, context: conversation.last_context_tokens || 0 })) {
           cacheKeep = { from: r.model, to: lastFam, context: conversation.last_context_tokens || 0 };
           r = { ...r, model: lastFam, source: 'cache', reason: `${lastFam[0].toUpperCase()}${lastFam.slice(1)} mantido — a conversa tem cache quente; trocar para ${r.model} recriaria ~${(conversation.last_context_tokens || 0).toLocaleString('pt-BR')} tokens de contexto` };
           kept.push('modelo');
         } else if (kept.length) r = { ...r, reason: `${r.reason}; mantidas as ${kept.join(' e ')} da conversa para não perder o cache` };
       }
     }
-    return { profile, skillMode: skillOut, selected, toolsProfile: toolsOut, permissionMode, route: r, cacheKeep };
+    return { profile, skillMode: skillOut, selected, toolsProfile: toolsOut, permissionMode, route: r, cacheKeep, warm: !!warm,
+      warmContext: warm ? (conversation.last_context_tokens || 0) : 0 };
   }
 
   buildArgs(cfg, { project, dirs, resumeId, systemPrompt, extraAllowed }) {
@@ -163,7 +200,12 @@ class Runner extends EventEmitter {
     else deny.push(...this.skills.denyRules(cfg.skillMode, cfg.selected));
     // Subagentes multiplicam o consumo: bloqueados, a menos que liberados em Configurações › Economia.
     if (!this.settings.get('economy.allowSubagents') && !(tp.tools && !tp.tools.includes('Agent'))) deny.push('Agent', 'Task');
+    // Sem terminal interativo a pergunta fica sem resposta e vira um pedido de autorização inútil (medido).
+    if (!tp.tools) deny.push('AskUserQuestion');
     if (deny.length) args.push('--settings', JSON.stringify({ permissions: { deny } }));
+    // Conectores MCP (inclusive os do claude.ai) conectam no meio de cada processo -p e mudam a lista de
+    // ferramentas entre a 1ª e a 2ª chamada: o cache da conversa inteira é regravado (medido). Desligados por padrão.
+    if (!this.settings.get('claude.loadMcp')) args.push('--strict-mcp-config');
     if (this.settings.get('claude.excludeDynamicSections')) args.push('--exclude-dynamic-system-prompt-sections');
     if (resumeId) args.push('--resume', resumeId);
     if (systemPrompt) args.push('--append-system-prompt', systemPrompt);
@@ -188,7 +230,12 @@ class Runner extends EventEmitter {
     const cfg = this.resolveConfig(project, prompt, options, conv);
     const dirs = this.projects.authorizedDirs(project);
     const budget = Number(this.settings.get('economy.contextBudget')) || 1200;
-    const resumeId = !fresh && conv.claude_session_id ? conv.claude_session_id : null;
+    let resumeId = !fresh && conv.claude_session_id ? conv.claude_session_id : null;
+    let coldFresh = null;
+    if (shouldStartFresh({ resumeId, warm: cfg.warm, lastContext: conv.last_context_tokens, extraAllowed, settings: this.settings })) {
+      coldFresh = { context: conv.last_context_tokens, carry: this.buildCarry(conv.id) };
+      resumeId = null;
+    }
 
     let systemPrompt; let finalPrompt = prompt; let sentIds = conv.sent_memory_ids; let skippedMemoryTokens = 0; let contextInfo;
     const skillsHint = cfg.skillMode === 'selected' && cfg.selected.length ? `Skills liberadas para esta tarefa: ${cfg.selected.join(', ')}. As demais estão bloqueadas; não tente carregá-las.` : '';
@@ -205,11 +252,15 @@ class Runner extends EventEmitter {
       contextInfo = { reused: true, notes: newNotes.items.map((m) => ({ id: m.id, title: m.title, category: m.category, why: m.why })), tokens: newNotes.tokens, skippedTokens: skippedMemoryTokens };
     } else {
       const picked = this.brain.retrieve(project.id, prompt, budget, []);
-      systemPrompt = buildSystemPrompt({ project, dirs, memories: picked.items, brainText: this.brain.format(picked.items), skillsHint,
-        language: this.settings.get('claude.responseLanguage'), autoLearn: this.settings.get('economy.autoLearn') });
+      systemPrompt = buildStaticPrompt({ language: this.settings.get('claude.responseLanguage'), autoLearn: this.settings.get('economy.autoLearn') });
+      const context = buildContext({ project, dirs, memories: picked.items, brainText: this.brain.format(picked.items), skillsHint });
+      const carry = coldFresh ? coldFresh.carry : conv.carry;
+      finalPrompt = `${context}${carry ? `\n\n[Resumo da conversa anterior]\n${carry}` : ''}\n\n[Pedido]\n${prompt}`;
       sentIds = picked.items.map((m) => m.id);
-      if (conv.carry) finalPrompt = `[Resumo da conversa anterior]\n${conv.carry}\n\n[Pedido]\n${prompt}`;
-      contextInfo = { reused: false, notes: picked.items.map((m) => ({ id: m.id, title: m.title, category: m.category, why: m.why })), tokens: picked.tokens, systemTokens: estTokens(systemPrompt.length) };
+      contextInfo = { reused: false, coldFresh: !!coldFresh, notes: picked.items.map((m) => ({ id: m.id, title: m.title, category: m.category, why: m.why })), tokens: picked.tokens, systemTokens: estTokens(systemPrompt.length + context.length) };
+    }
+    if (coldFresh) {
+      this.addMessage(conv.id, 'local', `O cache desta conversa expirou e ela já enviava ${coldFresh.context.toLocaleString('pt-BR')} tokens por chamada. Para não regravar tudo, o Claude começou uma sessão nova levando um resumo local (sem custo) do que foi feito.`, { coldFresh: true });
     }
 
     const { args, skillsOff } = this.buildArgs(cfg, { project, dirs, resumeId, systemPrompt, extraAllowed });
@@ -226,7 +277,9 @@ class Runner extends EventEmitter {
 
     const state = new RunState({ root: project.path });
     let proc;
-    try { proc = this.cli.spawn(args, { cwd: project.path }); }
+    // A memória automática do Claude Code carrega o índice de memórias da pasta (3 a 6 mil tokens por chamada,
+    // medido); o CLAUDIO já entrega a memória do projeto pelo cérebro.
+    try { proc = this.cli.spawn(args, { cwd: project.path, env: this.settings.get('claude.autoMemory') ? {} : { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } }); }
     catch (e) {
       this.db.run("UPDATE runs SET status = 'error', error = ?, finished_at = ? WHERE id = ?", String(e.message), nowIso(), runId);
       throw e;
@@ -257,7 +310,7 @@ class Runner extends EventEmitter {
     proc.stderr.setEncoding('utf8');
     proc.stderr.on('data', (d) => { entry.stderr = (entry.stderr + d).slice(-6000); });
     proc.on('error', (e) => { entry.stderr += `\n${e.message}`; });
-    proc.on('close', (code) => { splitter.flush(); this.finish(runId, entry, code, { project, dirs, cfg, conv, prompt: displayPrompt || prompt, skippedMemoryTokens, skillMode: skillsOff ? 'none' : cfg.skillMode }); });
+    proc.on('close', (code) => { splitter.flush(); this.finish(runId, entry, code, { project, dirs, cfg, conv, prompt: displayPrompt || prompt, skippedMemoryTokens, skillMode: skillsOff ? 'none' : cfg.skillMode, warmContext: resumeId ? cfg.warmContext : 0, coldFresh }); });
     proc.stdin.on('error', () => { /* processo pode fechar antes */ });
     proc.stdin.end(finalPrompt, 'utf8');
     return { runId, conversationId: conv.id };
@@ -325,12 +378,20 @@ class Runner extends EventEmitter {
       const packSkills = cfg.selected || [];
       const skillTokens = (name) => { const r = this.db.get('SELECT body_tokens FROM skills WHERE official_name = ? OR name = ?', name, name); return r ? r.body_tokens : 0; };
       econ = this.economy.recordRun({ id: runId, project_id: project.id, model_requested: cfg.route.model, route_source: cfg.route.source, skill_mode: ctx.skillMode, tools_profile: cfg.toolsProfile },
-        state, { root: project.path, dirs, packSkills, skillTokens, contextTokens, skippedMemoryTokens });
+        state, { root: project.path, dirs, packSkills, skillTokens, contextTokens, skippedMemoryTokens, warmContext: ctx.warmContext });
       const keep = cfg.cacheKeep;
-      if (keep && keep.context > 0 && status !== 'error') {
+      // Só conta a economia se a 1ª chamada realmente releu o contexto do cache (medido).
+      const first = state.calls[0];
+      if (keep && keep.context > 0 && status !== 'error' && first && first.cr >= keep.context * 0.6) {
         const saved = ((this.economy.priceIn(keep.from) * 1.25 - this.economy.priceIn(keep.to) * 0.1) * keep.context) / 1e6;
         if (saved > 0) this.economy.add('saving', 'cache_preservado', { runId, projectId: project.id, tokens: keep.context, cost: saved, basis: 'estimado',
           detail: `O seletor escolheria ${keep.from}, mas a conversa estava com cache quente em ${keep.to}. Reler ${keep.context.toLocaleString('pt-BR')} tokens do cache em vez de recriá-los em outro modelo.` });
+      }
+      const cold = ctx.coldFresh;
+      const avoided = cold && state.baseContext ? cold.context - state.baseContext : 0;
+      if (avoided > 0 && status !== 'error') {
+        this.economy.add('saving', 'sessao_nova_fria', { runId, projectId: project.id, tokens: avoided, cost: (this.economy.priceIn(model) * 1.25 * avoided) / 1e6, basis: 'estimado',
+          detail: `Cache expirado com ${cold.context.toLocaleString('pt-BR')} tokens de conversa. A sessão nova começou com ${state.baseContext.toLocaleString('pt-BR')} (medido) em vez de regravar tudo.` });
       }
     } catch (e) { /* idem */ }
 
@@ -399,19 +460,27 @@ class Runner extends EventEmitter {
   }
 
   // Abre conversa nova levando um resumo local (sem IA) da anterior.
-  continueFresh(conversationId) {
-    const conv = this.conversation(conversationId);
-    if (!conv) throw new Error('Conversa não encontrada');
+  // Resumo local (sem IA) do que a conversa pediu, respondeu e tocou.
+  buildCarry(conversationId) {
     const msgs = this.db.all("SELECT role, content FROM messages WHERE conversation_id = ? AND role IN ('user','assistant') ORDER BY id DESC LIMIT 12", conversationId).reverse();
-    const runs = this.db.all('SELECT files_edited FROM runs WHERE conversation_id = ?', conversationId);
-    const files = [...new Set(runs.flatMap((r) => safeJson(r.files_edited, [])))].slice(0, 25);
+    const runs = this.db.all('SELECT files_edited, files_read FROM runs WHERE conversation_id = ?', conversationId);
+    const edited = [...new Set(runs.flatMap((r) => safeJson(r.files_edited, [])))].slice(0, 25);
+    const read = [...new Set(runs.flatMap((r) => safeJson(r.files_read, [])))].filter((f) => !edited.includes(f)).slice(0, 15);
     const lines = [];
     const asks = msgs.filter((m) => m.role === 'user').map((m) => m.content.replace(/\s+/g, ' ').slice(0, 220));
     if (asks.length) lines.push('Pedidos anteriores:\n' + asks.map((a) => `- ${a}`).join('\n'));
     const lastAnswer = [...msgs].reverse().find((m) => m.role === 'assistant' && m.content);
-    if (lastAnswer) lines.push('Última resposta (resumo):\n' + lastAnswer.content.replace(/\s+/g, ' ').slice(0, 900));
-    if (files.length) lines.push('Arquivos alterados: ' + files.join(', '));
-    const carry = lines.join('\n\n').slice(0, 4000);
+    if (lastAnswer) lines.push('Última resposta (resumo):\n' + lastAnswer.content.replace(/\s+/g, ' ').slice(0, 1500));
+    if (edited.length) lines.push('Arquivos alterados: ' + edited.join(', '));
+    if (read.length) lines.push('Arquivos consultados: ' + read.join(', '));
+    return lines.join('\n\n').slice(0, 4000);
+  }
+
+  // Abre conversa nova levando um resumo local (sem IA) da anterior.
+  continueFresh(conversationId) {
+    const conv = this.conversation(conversationId);
+    if (!conv) throw new Error('Conversa não encontrada');
+    const carry = this.buildCarry(conversationId);
     const fresh = this.createConversation(conv.project_id, `${conv.title.replace(/ \(continuação\)$/, '')} (continuação)`);
     this.db.run('UPDATE conversations SET carry = ? WHERE id = ?', carry, fresh.id);
     this.addMessage(fresh.id, 'local', `Continuação de "${conv.title}". O resumo abaixo vai junto com a primeira mensagem (montado localmente, sem custo).\n\n${carry}`, { carry: true, from: conversationId });
@@ -419,4 +488,4 @@ class Runner extends EventEmitter {
   }
 }
 
-module.exports = { Runner, buildSystemPrompt, ruleForDenial, describeDenial, TOOL_PROFILES, PERMISSION_MODES };
+module.exports = { Runner, buildStaticPrompt, buildContext, shouldStartFresh, keepWarmModel, ruleForDenial, describeDenial, TOOL_PROFILES, PERMISSION_MODES };

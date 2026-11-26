@@ -70,6 +70,7 @@ class RunState {
     this.rateLimit = null;
     this.thinking = false;
     this.lastUsage = null;
+    this.calls = []; // uma entrada por chamada à API da conversa principal: { cr, cc, ctx }
   }
 
   // Recebe um evento já parseado; devolve lista de atualizações para a interface.
@@ -117,9 +118,15 @@ class RunState {
         const msg = ev.message || {};
         if (msg.usage) {
           this.lastUsage = msg.usage;
-          if (this.baseContext == null && !ev.parent_tool_use_id) {
+          if (!ev.parent_tool_use_id) {
             const u = msg.usage;
-            this.baseContext = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
+            const ctx = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
+            if (this.baseContext == null) this.baseContext = ctx;
+            // O Claude Code emite um evento por bloco da mesma resposta; conta cada chamada uma vez.
+            if (!msg.id || msg.id !== this.lastCallId) {
+              this.lastCallId = msg.id;
+              this.calls.push({ cr: u.cache_read_input_tokens || 0, cc: u.cache_creation_input_tokens || 0, ctx });
+            }
           }
         }
         if (ev.parent_tool_use_id) break; // texto de subagente não entra na conversa principal

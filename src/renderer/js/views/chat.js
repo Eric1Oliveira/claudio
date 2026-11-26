@@ -336,6 +336,9 @@ export default async function chat(root, params) {
     try {
       const r = await call('run:start', { projectId: project.id, conversationId: convId, prompt, options: opts });
       ta.value = ''; autosize();
+      // A escolha manual vale para esta mensagem; depois o automático assume e mantém o modelo enquanto
+      // o cache quente compensar, sem prender a conversa inteira no mais caro.
+      opts = { ...opts, model: 'auto', effort: 'auto' };
       if (r.conversationId) {
         convId = r.conversationId;
         if (!location.hash.includes(`c=${convId}`)) history.replaceState(null, '', `#/chat?c=${convId}`);

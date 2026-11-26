@@ -30,6 +30,8 @@ const KIND_LABEL = {
   memoria_nao_repetida: 'Contexto do cérebro não repetido',
   cache: 'Cache de contexto do Claude Code',
   cache_preservado: 'Modelo mantido para aproveitar o cache',
+  cache_perdido: 'Cache perdido (contexto regravado)',
+  sessao_nova_fria: 'Conversa fria continuada em sessão nova',
 };
 
 class Economy {
@@ -126,6 +128,21 @@ class Economy {
     if (ctx.contextTokens && ctx.contextTokens > this.settings.get('economy.warnContextTokens')) {
       this.add('waste', 'conversa_longa', { runId: run.id, projectId: run.project_id, tokens: 0,
         detail: `A conversa já envia ${ctx.contextTokens.toLocaleString('pt-BR')} tokens por chamada. Continue em uma nova conversa com resumo.`, basis: 'medido' });
+    }
+
+    // Cache perdido: com o cache funcionando, cada chamada relê tudo o que a anterior enviou.
+    // O que ela deixou de reler e precisou regravar custou 1,25× em vez de 0,1× (dados do Claude Code).
+    const calls = state.calls || [];
+    let lost = 0; let misses = 0;
+    calls.forEach((c, i) => {
+      const prev = i ? calls[i - 1].ctx : (ctx.warmContext || 0);
+      const miss = Math.min(prev, c.ctx) - c.cr;
+      if (prev > 0 && miss > 10000 && c.cr < prev * 0.6) { lost += Math.min(miss, c.cc); misses++; }
+    });
+    if (lost > 0) {
+      this.add('waste', 'cache_perdido', { runId: run.id, projectId: run.project_id, tokens: lost, cost: (this.priceIn(model) * 1.15 * lost) / 1e6, basis: 'medido',
+        detail: `${misses} chamada(s) regravaram ${lost.toLocaleString('pt-BR')} tokens que deveriam ser relidos do cache. Causas comuns: trocar de modelo, de ferramentas ou de skills no meio da conversa, ou conectores MCP ligados.` });
+      out.waste.push({ kind: 'cache_perdido' });
     }
 
     // Economias
