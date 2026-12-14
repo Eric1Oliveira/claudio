@@ -1,6 +1,6 @@
 # CLAUDIO — central do Claude Code
 
-Aplicativo desktop para Windows que controla o **Claude Code instalado na máquina**, com o seu login e a sua assinatura. Ele organiza projetos, guarda a memória de cada um, escolhe o modelo mais econômico, mede o consumo real e agenda tarefas. Tudo roda localmente: sem servidor, sem hospedagem e sem API paga.
+Aplicativo desktop para Windows que controla o **Claude Code instalado na máquina**, com o seu login e a sua assinatura. Ele organiza projetos, guarda a memória de cada um, escolhe o modelo mais econômico, mede o consumo real e agenda tarefas. Tudo roda localmente: sem hospedagem e sem API paga. Também abre no celular, pela sua rede do Tailscale.
 
 ## Requisitos
 
@@ -29,6 +29,24 @@ Rode `dist\CLAUDIO-Setup-<versão>.exe`. Depois disso, as versões novas chegam 
 | 1 a 9 | Responder uma pergunta |
 | Ctrl + Shift + F | Modo foco (só a conversa) |
 | F1 | Todos os atalhos |
+
+## No celular
+
+O celular abre a mesma interface, com os mesmos projetos e conversas. Dá para responder perguntas, continuar conversas, pedir tarefas novas, autorizar, pausar e acompanhar ao vivo. Configure uma vez em Configurações › Celular:
+
+1. **Tailscale** no PC e no celular, na mesma conta. O CLAUDIO conecta o do PC e deixa ligado mesmo na tela de senha.
+2. **Endereço seguro**: um endereço HTTPS que só os aparelhos da sua conta do Tailscale alcançam. Na primeira vez, o Tailscale pede para liberar o HTTPS na conta.
+3. **Código QR**: conecta um celular por vez. Abra o link no Chrome, ligue os avisos e coloque na tela inicial.
+
+Os avisos vão para o celular quando você não está mexendo no PC (um minuto parado ou tela bloqueada).
+
+**Ligar o PC de longe** (opcional). Se o PC não responde, o CLAUDIO do celular avisa e mostra o botão "Ligar o PC". O caminho é: botão → Voice Monkey → rotina da Alexa → habilidade SimpleWOL → o Echo manda o sinal pela rede de casa → o PC liga → o CLAUDIO sobe sem janela, ainda na tela de senha. Precisa de:
+
+- PC no cabo de rede, com Wake-on-LAN ligado na BIOS e a opção "ErP" desligada;
+- "Preparar o Windows" em Configurações › Celular: desliga a Inicialização Rápida e cria a tarefa "CLAUDIO na tela de senha". A senha da conta é digitada na janela do Windows e fica só no Agendador de Tarefas;
+- a Alexa configurada pelo passo a passo da mesma tela.
+
+Quando alguém entra no Windows e abre o CLAUDIO, a janela assume e as conversas em andamento continuam de onde estavam.
 
 ## O robô
 
@@ -105,10 +123,13 @@ Roda dentro do app, inclusive minimizado na bandeja (fechar a janela não encerr
 
 `contextIsolation`, `sandbox`, sem `nodeIntegration`, CSP restrita e protocolo `app://` próprio. A interface fala com o sistema por uma ponte de canais fechados, e caminhos de pasta só entram por diálogos nativos. O app não guarda senhas nem tokens, e textos de processos passam por um filtro que oculta credenciais. Operações destrutivas pedem confirmação. Há backup diário do banco, restauração, exportação/importação em JSON e recuperação automática se o banco corromper.
 
+**Acesso pelo celular** (desligado até você ligar): o servidor escuta só em `127.0.0.1`; quem traz o celular até ele é o Tailscale, com HTTPS. Cada celular entra por um código de uso único que vence em 10 minutos e recebe um segredo próprio; o PC guarda só o resumo dele. Pedidos de outro site ou pela internet aberta (Funnel) são recusados. O celular não abre programas no PC, não troca executáveis, não restaura dados, não vê credenciais e não mexe na configuração do próprio acesso. Ele **pode** pedir tarefas ao Claude, que alteram arquivos e rodam comandos: perdeu o celular, desconecte em Configurações › Celular. O conteúdo dos avisos vai cifrado do PC até o celular.
+
 ## Estrutura
 
 ```
 src/main/            processo principal
+  core.js            serviços montados uma vez só, para o CLAUDIO com e sem janela
   main.js            janela, bandeja, protocolo app://, ciclo de vida
   island.js          janela da ilha: posição, arrastar, estado enviado à tela
   ipc.js             canais permitidos (validação de entrada)
@@ -116,6 +137,8 @@ src/main/            processo principal
   claude/            cli.js (localizar/ambiente), runner.js (execução), stream.js (parser)
   services/          projects, brain, skills, router, economy, usage, scheduler, notify, settings, backup, local, pet
   workers/           leitura incremental dos transcripts
+  remote/            celular: server (porta local), channels (o que ele pode pedir), push (avisos), qr, store,
+                     tailscale, windows (tarefa e Wake-on-LAN), service (CLAUDIO sem janela), shift (troca de turno)
 src/preload/         ponte segura
 src/renderer/        interface (HTML/CSS/JS puro, módulos ES)
   js/views/          uma tela por arquivo
@@ -123,6 +146,7 @@ src/renderer/        interface (HTML/CSS/JS puro, módulos ES)
   js/palette.js      busca rápida (Ctrl + K)
   island.html, js/island.js, css/island.css   a ilha
   js/mascot.js       o robô dentro do app: anda, reage, menu, arrastar
+  js/remote/, css/remote.css   só no celular: conexão, tela de ligar o PC, avisos e layout
   js/pet/            o que o app e a ilha dividem: desenho (art), corpo (robot), regras (mind) e calendário (dates)
 tests/               testes da lógica + streams reais gravados
 tools/               ícone e teste real com o Claude Code
@@ -131,6 +155,8 @@ tools/               ícone e teste real com o Claude Code
 ## Limitações conhecidas
 
 - O percentual da conta vem de uma consulta que o painel do Claude usa mas que não é documentada; se ela mudar, o CLAUDIO volta a mostrar só estado e reinício até ser ajustado.
-- Agendamentos dependem do CLAUDIO estar aberto ou na bandeja.
+- Agendamentos dependem do CLAUDIO estar aberto, na bandeja ou rodando na tela de senha.
+- Pelo celular não dá para adicionar um projeto novo: a pasta é escolhida no PC.
+- Ligar o PC de longe depende de serviços de terceiros (Voice Monkey e SimpleWOL) e do Echo estar online. Depois de uma queda de luz, algumas placas só aceitam o sinal depois de o PC ter sido ligado uma vez.
 - A ilha não aparece sobre jogos em tela cheia exclusiva (o Windows não permite).
 - Instalador sem assinatura digital: o Windows SmartScreen pode pedir confirmação na primeira execução.

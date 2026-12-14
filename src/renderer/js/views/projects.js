@@ -1,10 +1,11 @@
 import { h, icon, btn, fmt, mount, field, input, textarea, select, confirmDialog, toast, empty, eyebrow, modal } from '../ui.js';
-import { state, call, go, on, refreshProjects } from '../store.js';
+import { state, remote, call, go, on, refreshProjects } from '../store.js';
 import { addProject, setActive } from '../app.js';
 import { EFFORT_LABEL, convStatus } from '../widgets.js';
 
 export default async function projects(root, params) {
   let selected = params.p ? Number(params.p) : state.activeProjectId;
+  let open = !!params.p; // no celular, a lista e o projeto são telas separadas
   let tab = params.aba === 'ajustes' ? 'ajustes' : 'conversas';
   const head = h('header', { class: 'view-head' });
   const listEl = h('div', { class: 'pj-list' });
@@ -15,21 +16,21 @@ export default async function projects(root, params) {
   let profiles = [];
 
   mount(head, h('div', h('h1', { class: 'view-title' }, 'Projetos'), h('p', { class: 'view-sub' }, 'Volte a qualquer conversa ou comece outra. O cérebro do projeto vale para todas.')),
-    h('div', { class: 'view-actions' }, btn('Adicionar projeto', { kind: 'primary', icon: 'plus', onClick: async () => { const p = await addProject(); if (p) { selected = p.id; render(); } } })));
+    remote ? null : h('div', { class: 'view-actions' }, btn('Adicionar projeto', { kind: 'primary', icon: 'plus', onClick: async () => { const p = await addProject(); if (p) { selected = p.id; render(); } } })));
 
   function renderList() {
-    mount(listEl, state.projects.length ? state.projects.map((p) => h('button', { class: 'pj-item', 'aria-selected': String(p.id === selected), onclick: () => { selected = p.id; history.replaceState(null, '', `#/projetos?p=${p.id}`); render(); } },
+    mount(listEl, state.projects.length ? state.projects.map((p) => h('button', { class: 'pj-item', 'aria-selected': String(p.id === selected), onclick: () => { if (remote) { go('projetos', { p: p.id }); return; } selected = p.id; history.replaceState(null, '', `#/projetos?p=${p.id}`); render(); } },
       h('div', { class: 'row' }, h('b', { class: 'grow ellipsis' }, p.name), p.id === state.activeProjectId ? h('span', { class: 'badge brass' }, 'aberto') : null, !p.exists ? h('span', { class: 'badge err' }, 'pasta sumiu') : null),
       h('div', { class: 'muted small ellipsis', title: p.path }, p.last_conversation_at ? `${fmt.rel(p.last_conversation_at)} · ${p.last_conversation_title}` : 'Nenhuma conversa ainda')))
-      : h('div', { style: { padding: '16px' } }, empty({ title: 'Nenhum projeto', text: 'Adicione a pasta principal de um projeto para começar.', action: btn('Adicionar projeto', { kind: 'primary', icon: 'plus', onClick: addProject }) })));
+      : h('div', { style: { padding: '16px' } }, empty({ title: 'Nenhum projeto', text: remote ? 'Adicione a pasta do projeto no CLAUDIO do PC.' : 'Adicione a pasta principal de um projeto para começar.', action: remote ? null : btn('Adicionar projeto', { kind: 'primary', icon: 'plus', onClick: addProject }) })));
   }
 
   const newIn = async (p) => { if (p.id !== state.activeProjectId) await setActive(p.id); go('chat', { novo: '1' }); };
   function top(p) {
-    return [h('div', { class: 'pj-top' }, h('div', { class: 'grow' }, h('h2', { class: 'pj-name' }, p.name), h('div', { class: 'mono small muted selectable' }, p.path)),
+    return [h('div', { class: 'pj-top' }, remote ? btn('', { kind: 'ghost', icon: 'chevron-left', title: 'Voltar para os projetos', onClick: () => go('projetos') }) : null, h('div', { class: 'grow' }, h('h2', { class: 'pj-name' }, p.name), h('div', { class: 'mono small muted selectable' }, p.path)),
       p.id !== state.activeProjectId ? btn('Abrir este projeto', { icon: 'check', onClick: async () => { await setActive(p.id); } }) : h('span', { class: 'badge brass' }, 'Projeto aberto'),
       btn('Nova conversa', { kind: 'primary', icon: 'plus', onClick: () => newIn(p) })),
-    !p.exists ? h('div', { class: 'note warn' }, icon('alert'), h('div', { class: 'grow' }, 'A pasta deste projeto não foi encontrada. Ela pode ter mudado de lugar.'), btn('Escolher a pasta de novo', { size: 'sm', onClick: async () => { const r = await call('projects:changePath', { projectId: p.id }); if (r) { await refreshProjects(); render(); } } })) : null,
+    !p.exists ? h('div', { class: 'note warn' }, icon('alert'), h('div', { class: 'grow' }, 'A pasta deste projeto não foi encontrada. Ela pode ter mudado de lugar.'), remote ? null : btn('Escolher a pasta de novo', { size: 'sm', onClick: async () => { const r = await call('projects:changePath', { projectId: p.id }); if (r) { await refreshProjects(); render(); } } })) : null,
     h('div', { class: 'tabs', role: 'tablist' }, [['conversas', 'Conversas'], ['ajustes', 'Ajustes']].map(([id, label]) => h('button', { class: 'tab', role: 'tab', 'aria-selected': String(tab === id), onclick: () => { tab = id; render(); } }, label)))];
   }
 
@@ -80,12 +81,12 @@ export default async function projects(root, params) {
 
       h('section', { class: 'section' }, eyebrow('Pastas'),
         h('div', { class: 'pj-dir' }, icon('folder'), h('div', { class: 'grow' }, h('b', 'Principal'), h('div', { class: 'mono small selectable' }, p.path)),
-          btn('Explorer', { size: 'sm', icon: 'external', onClick: () => call('local:action', { projectId: p.id, action: 'open-folder' }) }),
-          btn('VS Code', { size: 'sm', icon: 'code', onClick: () => call('local:action', { projectId: p.id, action: 'open-vscode' }) }),
-          btn('Trocar pasta', { size: 'sm', onClick: async () => { const r = await call('projects:changePath', { projectId: p.id }); if (r) { await refreshProjects(); render(); } } })),
+          remote ? null : btn('Explorer', { size: 'sm', icon: 'external', onClick: () => call('local:action', { projectId: p.id, action: 'open-folder' }) }),
+          remote ? null : btn('VS Code', { size: 'sm', icon: 'code', onClick: () => call('local:action', { projectId: p.id, action: 'open-vscode' }) }),
+          remote ? null : btn('Trocar pasta', { size: 'sm', onClick: async () => { const r = await call('projects:changePath', { projectId: p.id }); if (r) { await refreshProjects(); render(); } } })),
         p.extra_dirs.map((d) => h('div', { class: 'pj-dir' }, icon('lock'), h('div', { class: 'grow' }, h('b', 'Autorizado'), h('div', { class: 'mono small' }, d)),
           btn('Remover', { size: 'sm', kind: 'ghost', onClick: async () => { await call('projects:removeDir', { projectId: p.id, dir: d }); await refreshProjects(); render(); } }))),
-        h('div', { class: 'row', style: { marginTop: '10px' } }, btn('Autorizar outra pasta', { size: 'sm', icon: 'plus', onClick: async () => { const r = await call('projects:addDir', { projectId: p.id }); if (r) { await refreshProjects(); render(); } } }),
+        remote ? null : h('div', { class: 'row', style: { marginTop: '10px' } }, btn('Autorizar outra pasta', { size: 'sm', icon: 'plus', onClick: async () => { const r = await call('projects:addDir', { projectId: p.id }); if (r) { await refreshProjects(); render(); } } }),
           h('span', { class: 'hint' }, 'O Claude só entra em outras pastas se você autorizar, uma a uma.'))),
 
       h('section', { class: 'section' }, eyebrow('Padrões das tarefas'),
@@ -143,7 +144,7 @@ export default async function projects(root, params) {
     actions: [{ label: 'Cancelar', kind: 'ghost' }, { label: 'Salvar', kind: 'primary', onClick: async () => { await call('projects:update', { projectId: p.id, patch: { skills: [...chosen], skill_mode: chosen.size ? 'selected' : 'none' } }); await refreshProjects(); render(); } }] });
   }
 
-  async function render() { renderList(); await renderDetail(); }
+  async function render() { root.classList.toggle('open', open); renderList(); await renderDetail(); }
 
   profiles = await call('profiles:list');
   await refreshProjects();
@@ -152,5 +153,5 @@ export default async function projects(root, params) {
   offs.push(on('active-project', (id) => { selected = id; render(); }));
   // Enquanto a pessoa edita os ajustes, nada é redesenhado por baixo dela.
   offs.push(on('run', (ev) => { if (tab === 'conversas' && (ev.type === 'start' || ev.type === 'done')) render(); }));
-  return { cleanup: () => offs.forEach((f) => f()), update: (prm) => { if (prm.p) { selected = Number(prm.p); tab = prm.aba === 'ajustes' ? 'ajustes' : 'conversas'; render(); } } };
+  return { cleanup: () => offs.forEach((f) => f()), update: (prm) => { open = !!prm.p; root.classList.toggle('open', open); if (prm.p) { selected = Number(prm.p); tab = prm.aba === 'ajustes' ? 'ajustes' : 'conversas'; render(); } } };
 }

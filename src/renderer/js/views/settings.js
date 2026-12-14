@@ -1,8 +1,8 @@
 import { h, icon, btn, fmt, mount, field, input, select, toggle, checkRow, seg, confirmDialog, toast, eyebrow, src } from '../ui.js';
-import { state, call, setSetting, emit, on, go } from '../store.js';
+import { state, remote, call, setSetting, emit, on, go } from '../store.js';
 
 const SECTIONS = [
-  ['geral', 'Geral', 'gear'], ['aparencia', 'Aparência', 'sidebar'], ['ilha', 'Ilha no topo', 'island'], ['claude', 'Claude Code', 'terminal'], ['economia', 'Economia', 'leaf'],
+  ['geral', 'Geral', 'gear'], ['aparencia', 'Aparência', 'sidebar'], ['ilha', 'Ilha no topo', 'island'], ['celular', 'Celular', 'phone'], ['claude', 'Claude Code', 'terminal'], ['economia', 'Economia', 'leaf'],
   ['notificacoes', 'Avisos', 'bell'], ['mascote', 'Robô', 'bot'], ['backup', 'Backup e dados', 'archive'],
   ['atualizacoes', 'Atualizações', 'refresh'], ['sobre', 'Sobre', 'info'],
 ];
@@ -14,8 +14,10 @@ const UPDATE_STATUS = {
 };
 
 export default async function settings(root, params) {
-  let section = params.s || 'geral';
-  const head = h('header', { class: 'view-head' }, h('div', h('h1', { class: 'view-title' }, 'Configurações'), h('p', { class: 'view-sub' }, 'Tudo fica salvo neste computador.')));
+  // Do celular, só o que faz sentido de longe; o resto pede alguém na frente do PC.
+  const sections = remote ? ['celular', 'aparencia', 'economia', 'notificacoes'].map((id) => SECTIONS.find((s) => s[0] === id)) : SECTIONS;
+  let section = params.s || sections[0][0]; let leave = null;
+  const head = h('header', { class: 'view-head' }, h('div', h('h1', { class: 'view-title' }, 'Configurações'), h('p', { class: 'view-sub' }, remote ? 'Valem para o CLAUDIO do PC também.' : 'Tudo fica salvo neste computador.')));
   const navEl = h('nav', { class: 'set-nav' });
   const content = h('div', { class: 'set-content' });
   root.append(head, h('div', { class: 'view-body flush set' }, navEl, content));
@@ -28,12 +30,13 @@ export default async function settings(root, params) {
   };
 
   function renderNav() {
-    mount(navEl, SECTIONS.map(([id, label, ic]) => h('button', { class: 'set-nav-item', 'aria-current': section === id ? 'page' : null, onclick: () => { section = id; history.replaceState(null, '', `#/config?s=${id}`); render(); } }, icon(ic), label)));
+    mount(navEl, sections.map(([id, label, ic]) => h('button', { class: 'set-nav-item', 'aria-current': section === id ? 'page' : null, onclick: () => { section = id; history.replaceState(null, '', `#/config?s=${id}`); render(); } }, icon(ic), label)));
   }
 
   async function render() {
     renderNav();
     const s = S();
+    if (leave) { leave(); leave = null; }
     let node;
     if (section === 'geral') {
       node = [eyebrow('Inicialização'), h('div', { class: 'panel set-panel' },
@@ -45,13 +48,16 @@ export default async function settings(root, params) {
         h('div', { class: 'check-row' }, h('div', { class: 'grow' }, h('b', 'Tema'), h('div', { class: 'hint' }, 'Grafite é o padrão, pensado para longas sessões.')),
           seg([{ value: 'grafite', label: 'Grafite (escuro)' }, { value: 'claro', label: 'Claro' }], s['ui.theme'], (v) => set('ui.theme', v))),
         checkRow('Reduzir animações', 'Desliga transições e o movimento do robô. O Windows também pode pedir isso nas opções de acessibilidade.', s['ui.reduceMotion'], (v) => set('ui.reduceMotion', v)),
-        checkRow('Modo foco', 'Esconde a barra lateral e a lista de conversas. Só você e o Claude. Atalho: Ctrl+Shift+F.', s['ui.focusMode'], (v) => set('ui.focusMode', v)),
-        checkRow('Barra lateral recolhida', 'Mostra só os ícones. Em janelas estreitas ela recolhe sozinha.', s['ui.sidebarCollapsed'], (v) => set('ui.sidebarCollapsed', v)))];
+        remote ? null : checkRow('Modo foco', 'Esconde a barra lateral e a lista de conversas. Só você e o Claude. Atalho: Ctrl+Shift+F.', s['ui.focusMode'], (v) => set('ui.focusMode', v)),
+        remote ? null : checkRow('Barra lateral recolhida', 'Mostra só os ícones. Em janelas estreitas ela recolhe sozinha.', s['ui.sidebarCollapsed'], (v) => set('ui.sidebarCollapsed', v)))];
     } else if (section === 'ilha') {
       node = [eyebrow('Ilha'), h('div', { class: 'panel set-panel' },
         checkRow('Mostrar a ilha no topo da tela', 'Uma barrinha sempre visível, mesmo com o CLAUDIO fechado na bandeja. Mostra o que o Claude está fazendo e quanto resta do limite.', s['island.enabled'], (v) => set('island.enabled', v)),
         checkRow('Abrir ao passar o mouse', 'Desligado, ela só abre com um clique.', s['island.hover'], (v) => set('island.hover', v)),
         h('div', { class: 'check-row' }, h('div', { class: 'grow' }, h('b', 'Posição'), h('div', { class: 'hint' }, 'Arraste a ilha para onde quiser. Soltando perto do centro do topo, ela encaixa de volta.')), btn('Voltar para o centro', { size: 'sm', icon: 'refresh', onClick: async () => { await call('island:center'); toast('A ilha voltou para o centro'); } })))];
+    } else if (section === 'celular') {
+      const page = await import(remote ? '../remote/settings.js' : './phone.js');
+      ({ node, leave } = page.default());
     } else if (section === 'claude') {
       const cli = state.cli || {};
       const auth = cli.auth || {};
@@ -114,11 +120,11 @@ export default async function settings(root, params) {
     } else if (section === 'notificacoes') {
       const kinds = state.lists.notifyKinds; const prefs = s['notify.kinds'];
       node = [eyebrow('O que avisar'), h('div', { class: 'panel set-panel' },
-        h('table', { class: 'table' }, h('thead', h('tr', h('th', 'Tipo'), h('th', 'No CLAUDIO'), h('th', 'Aviso do Windows'))),
+        h('table', { class: 'table' }, h('thead', h('tr', h('th', 'Tipo'), h('th', 'No CLAUDIO'), h('th', 'Windows e celular'))),
           h('tbody', Object.entries(kinds).map(([k, label]) => h('tr', h('td', label),
             h('td', toggle(prefs[k] && prefs[k].app, (v) => set('notify.kinds', { ...S()['notify.kinds'], [k]: { ...S()['notify.kinds'][k], app: v } }), { 'aria-label': `${label} no CLAUDIO` })),
-            h('td', toggle(prefs[k] && prefs[k].os, (v) => set('notify.kinds', { ...S()['notify.kinds'], [k]: { ...S()['notify.kinds'][k], os: v } }), { 'aria-label': `${label} no Windows` })))))),
-        h('p', { class: 'hint' }, 'O aviso do Windows só aparece quando a janela do CLAUDIO não está em foco.'),
+            h('td', toggle(prefs[k] && prefs[k].os, (v) => set('notify.kinds', { ...S()['notify.kinds'], [k]: { ...S()['notify.kinds'][k], os: v } }), { 'aria-label': `${label} no Windows e no celular` })))))),
+        h('p', { class: 'hint' }, 'O aviso do Windows só aparece quando a janela do CLAUDIO não está em foco. No celular, só quando você não está usando o PC.'),
         h('div', { style: { paddingBottom: '14px' } }, btn('Enviar notificação de teste', { size: 'sm', onClick: () => call('notif:test') })))];
     } else if (section === 'mascote') {
       const b = s['mascot.behaviors'];
@@ -208,7 +214,7 @@ export default async function settings(root, params) {
         h('dt', 'Claude Code'), h('dd', { class: 'num' }, (state.cli && state.cli.version) || '—'),
         h('dt', 'Dados'), h('dd', { class: 'mono small selectable' }, v.dataDir, ' ', btn('Abrir', { size: 'sm', kind: 'ghost', onClick: () => call('app:openDataDir') })),
         h('dt', 'Fontes'), h('dd', { class: 'small' }, 'Geist e Geist Mono (Vercel) e Instrument Sans, licença SIL OFL 1.1, empacotadas no app.'))),
-      h('p', { class: 'hint' }, 'O CLAUDIO usa o Claude Code instalado e o seu login. Não tem servidor, não envia dados para terceiros e não chama a API paga.')];
+      h('p', { class: 'hint' }, 'O CLAUDIO usa o Claude Code instalado e o seu login. Não envia dados para terceiros e não chama a API paga. Com o acesso pelo celular ligado, os avisos passam cifrados pelo serviço do navegador.')];
     }
     mount(content, h('div', { class: 'set-inner' }, node));
   }
@@ -219,5 +225,5 @@ export default async function settings(root, params) {
   const offSettings = on('settings', (s) => { const changed = s['island.enabled'] !== shownIsland; shownIsland = s['island.enabled']; if (changed && section === 'ilha') render(); });
 
   await render();
-  return { update: (p) => { if (p.s) { section = p.s; render(); } }, cleanup: () => { offUpdate(); offSettings(); } };
+  return { update: (p) => { if (p.s) { section = p.s; render(); } }, cleanup: () => { offUpdate(); offSettings(); if (leave) leave(); } };
 }

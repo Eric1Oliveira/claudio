@@ -1,6 +1,6 @@
 // Ctrl+K: trocar de projeto ou voltar a qualquer conversa digitando um pedaço do nome.
-import { h, icon, mount, fmt } from './ui.js';
-import { state, call, go } from './store.js';
+import { h, icon, btn, mount, fmt } from './ui.js';
+import { state, remote, call, go } from './store.js';
 import { convStatus } from './widgets.js';
 import { setActive, addProject, newChat } from './app.js';
 
@@ -12,7 +12,7 @@ export async function openPalette() {
   let convs = []; let rows = []; let at = 0;
   const field = h('input', { class: 'palette-in', placeholder: 'Projeto ou conversa…', 'aria-label': 'Buscar projeto ou conversa' });
   const list = h('div', { class: 'palette-list', role: 'listbox' });
-  const root = h('div', h('div', { class: 'backdrop', onclick: close }), h('div', { class: 'palette', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Busca rápida' }, h('div', { class: 'palette-top' }, icon('search'), field, h('kbd', 'Esc')), list));
+  const root = h('div', h('div', { class: 'backdrop', onclick: close }), h('div', { class: 'palette', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Busca rápida' }, h('div', { class: 'palette-top' }, icon('search'), field, remote ? btn('', { kind: 'ghost', icon: 'x', title: 'Fechar', onClick: close }) : h('kbd', 'Esc')), list));
   function close() { root.remove(); document.removeEventListener('keydown', keys, true); }
 
   function draw() {
@@ -23,7 +23,7 @@ export async function openPalette() {
       // O projeto aberto vai para o fim: Ctrl+K e Enter voltam ao anterior.
       ['Projetos', state.projects.filter((p) => hit(p.name)).sort((a, b) => (a.id === state.activeProjectId) - (b.id === state.activeProjectId)).slice(0, q.length ? 8 : 5).map((p) => ({ ic: 'folder', label: p.name, side: p.id === state.activeProjectId ? h('span', { class: 'badge brass' }, 'aberto') : h('span', { class: 'muted small' }, p.last_conversation_at ? fmt.rel(p.last_conversation_at) : ''), run: () => setActive(p.id) }))],
       ['Conversas', convs.filter((c) => hit(c.title, c.project_name)).slice(0, 8).map((c) => ({ ic: 'chat', label: c.title, sub: c.project_name, side: [convStatus(c, { running: running.has(c.id), quiet: true }), h('span', { class: 'muted small' }, fmt.rel(c.updated_at))], run: () => go('chat', { c: c.id }) }))],
-      ['Ações', [{ ic: 'plus', label: 'Nova conversa', run: newChat }, { ic: 'folder', label: 'Adicionar projeto', run: addProject }, { ic: 'chart', label: 'Ver limite da assinatura', run: () => go('consumo') }, { ic: 'gear', label: 'Configurações', run: () => go('config') }].filter((a) => hit(a.label))],
+      ['Ações', [{ ic: 'plus', label: 'Nova conversa', run: newChat }, ...(remote ? [] : [{ ic: 'folder', label: 'Adicionar projeto', run: addProject }]), { ic: 'chart', label: 'Ver limite da assinatura', run: () => go('consumo') }, { ic: 'gear', label: 'Configurações', run: () => go('config') }].filter((a) => hit(a.label))],
     ];
     rows = groups.flatMap(([, items]) => items); at = Math.min(at, Math.max(0, rows.length - 1));
     let i = 0;

@@ -1,6 +1,9 @@
 // Estado global da interface + acesso à ponte segura (window.claudio).
 import { toast } from './ui.js';
 
+// Aberto no celular: sem robô, sem diálogos do Windows e com uma tela por vez.
+export const remote = !!window.claudio.remote;
+
 const listeners = new Map();
 export const state = {
   settings: {}, projects: [], activeProjectId: null, cli: null, unread: 0, activeRuns: [], window: null, todayTokens: 0,

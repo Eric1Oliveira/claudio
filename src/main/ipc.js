@@ -13,7 +13,7 @@ const str = (v, max = 20000) => { if (v == null) return ''; if (typeof v !== 'st
 const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
 
 function createHandlers(ctx) {
-  const { app, db, settings, cli, projects, brain, skills, runner, usage, economy, scheduler, notify, backup, local, updater, pet, island, dialogs, shell, actions } = ctx;
+  const { app, db, settings, cli, projects, brain, skills, runner, usage, economy, scheduler, notify, backup, local, updater, pet, island, dialogs, shell, actions, phone } = ctx;
 
   const requireProject = (pid) => { const p = projects.get(id(pid)); if (!p) throw new Error('Projeto não encontrado'); return p; };
 
@@ -179,6 +179,18 @@ function createHandlers(ctx) {
     'pet:remind': ({ text, at }) => pet.remind(str(text, 200), str(at, 40)),
     'pet:forget': ({ id: rid }) => pet.forget(id(rid)),
     'pet:report': () => pet.report(),
+
+    // Acesso pelo celular. Só o PC configura; o celular não alcança estes canais.
+    'remote:status': () => phone().status(),
+    'remote:enable': ({ on }) => phone().setEnabled(!!on),
+    'remote:connect': () => phone().connectTailscale(),
+    'remote:address': () => phone().secureAddress(),
+    'remote:pair': () => phone().startPairing(),
+    'remote:forget': ({ deviceId }) => phone().forget(str(deviceId, 40)),
+    'remote:setWake': ({ url }) => phone().setWakeUrl(str(url, 1000)),
+    'remote:testWake': () => phone().testWake(),
+    'remote:prepare': () => phone().prepare(),
+    'remote:unprepare': () => phone().unprepare(),
 
     // Ilha (janela flutuante). Navegar, mover e esconder passam pelo processo principal.
     'island:state': () => island.state(),

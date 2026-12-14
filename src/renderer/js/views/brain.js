@@ -1,5 +1,5 @@
 import { h, icon, btn, fmt, mount, field, input, textarea, select, toggle, confirmDialog, toast, empty, eyebrow, debounce } from '../ui.js';
-import { state, call, go, on, activeProject } from '../store.js';
+import { state, remote, call, go, on, activeProject } from '../store.js';
 import { renderMarkdown } from '../markdown.js';
 import { addProject } from '../app.js';
 
@@ -24,7 +24,7 @@ export default async function brain(root, params) {
   function renderHead() {
     mount(head, h('div', h('h1', { class: 'view-title' }, 'Cérebro'), h('p', { class: 'view-sub' }, project ? `Memória de ${project.name}. Só as notas relacionadas a cada pedido vão para o Claude, dentro de um orçamento de ~${fmt.int(state.settings['economy.contextBudget'])} tokens.` : 'Memória persistente por projeto.')),
       project ? h('div', { class: 'view-actions' },
-        btn('Exportar .md', { icon: 'download', title: 'Exporta as notas em Markdown (compatível com Obsidian)', onClick: async () => { const r = await call('brain:export', { projectId: project.id }); if (r) toast(`${r.count} nota(s) exportadas em ${r.dir}`); } }),
+        remote ? null : btn('Exportar .md', { icon: 'download', title: 'Exporta as notas em Markdown (compatível com Obsidian)', onClick: async () => { const r = await call('brain:export', { projectId: project.id }); if (r) toast(`${r.count} nota(s) exportadas em ${r.dir}`); } }),
         btn('Nova nota', { kind: 'primary', icon: 'plus', onClick: () => newNote() })) : null);
   }
 
@@ -61,7 +61,7 @@ export default async function brain(root, params) {
   function setFilter(f) { filter = { category: null, status: null, special: null, q: filter.q, ...f }; load(); }
 
   function renderList() {
-    if (!project) { mount(listEl, empty({ title: 'Nenhum projeto ativo', text: 'Cada projeto tem seu próprio cérebro.', action: btn('Adicionar projeto', { kind: 'primary', onClick: addProject }) })); return; }
+    if (!project) { mount(listEl, empty({ title: 'Nenhum projeto ativo', text: 'Cada projeto tem seu próprio cérebro.', action: remote ? null : btn('Adicionar projeto', { kind: 'primary', onClick: addProject }) })); return; }
     mount(listEl, notes.length ? notes.map((n) => h('button', { class: 'br-note', 'aria-selected': String(n.id === current), onclick: () => { current = n.id; preview = false; renderList(); renderEditor(); } },
       h('div', { class: 'row' }, n.pinned ? icon('pin', 'i-sm') : null, h('b', { class: 'grow ellipsis' }, n.title)),
       h('div', { class: 'br-note-sum ellipsis' }, n.content.replace(/\s+/g, ' ').slice(0, 120) || '—'),
@@ -71,11 +71,14 @@ export default async function brain(root, params) {
       : h('p', { class: 'hint', style: { padding: '14px' } }, filter.q ? 'Nada encontrado para essa busca.' : 'Nenhuma nota aqui. Use "Nova nota" ou deixe o Claude sugerir aprendizados ao final das tarefas.'));
   }
 
+  // No celular, as notas e a nota aberta são telas separadas.
+  const back = () => (remote ? btn('Todas as notas', { kind: 'ghost', size: 'sm', icon: 'chevron-left', onClick: () => { current = null; renderList(); renderEditor(); } }) : null);
   async function renderEditor() {
+    root.classList.toggle('open', current != null);
     if (!project) { mount(editorEl); return; }
     if (current === 'mapa' || current == null) return renderMap();
     const n = all.find((x) => x.id === current) || (current ? await call('brain:get', { memoryId: current }).catch(() => null) : null);
-    if (!n) { current = null; return renderMap(); }
+    if (!n) { current = null; root.classList.remove('open'); return renderMap(); }
     const draft = { title: n.title, category: n.category, tags: n.tags, content: n.content, pinned: !!n.pinned, status: n.status };
     const content = textarea(n.content, { rows: 14, onInput: (v) => { draft.content = v; } });
     const previewBox = h('div', { class: 'br-preview' });
@@ -88,7 +91,7 @@ export default async function brain(root, params) {
       const r = await call('brain:update', { memoryId: n.id, patch: draft });
       toast('Nota salva'); current = r.id; await load();
     };
-    mount(editorEl, h('div', { class: 'br-editor-inner' },
+    mount(editorEl, h('div', { class: 'br-editor-inner' }, back(),
       h('div', { class: 'row' }, h('span', { class: 'badge' }, SOURCE[n.source] || n.source), h('span', { class: 'muted small' }, `versão ${n.version} · atualizada ${fmt.rel(n.updated_at)} · usada ${n.uses}× no contexto`), h('span', { class: 'sp' }),
         btn(preview ? 'Editar' : 'Visualizar', { size: 'sm', kind: 'ghost', icon: preview ? 'pencil' : 'file', onClick: () => { preview = !preview; renderEditor(); } })),
       n.stale ? h('div', { class: 'note warn' }, icon('alert'), h('div', n.stale)) : null,
@@ -121,7 +124,7 @@ export default async function brain(root, params) {
   async function renderMap() {
     const p = project;
     const byCat = cats.map((c) => ({ ...c, n: all.filter((x) => x.category === c.key && x.status === 'ativa').length }));
-    mount(editorEl, h('div', { class: 'br-editor-inner' },
+    mount(editorEl, h('div', { class: 'br-editor-inner' }, back(),
       h('h2', { class: 'br-map-title' }, 'Mapa do projeto'),
       h('p', { class: 'hint' }, 'O que o Claude recebe em toda conversa nova deste projeto: regras de diretório, esta estrutura (lida localmente) e as notas relevantes ao pedido. Notas de objetivo, regras e preferências têm prioridade. O que já foi enviado na conversa não se repete.'),
       h('section', { class: 'section' }, eyebrow('Notas ativas por categoria'),

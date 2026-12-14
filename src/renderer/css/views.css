@@ -159,6 +159,20 @@ button.ov-row:hover { background: var(--surface); }
 .set-panel .check-row > .select, .set-panel .check-row > .seg, .set-panel .check-row > .row { flex: none; }
 .set-panel .check-row .input[type="number"] { width: 120px; }
 
+/* Celular */
+.wel-steps.ph-steps { margin: 0; } .ph-steps .wel-step:last-child { border-bottom: 0; }
+.ph-steps .wel-body ul, .ph-guide ol, .ph-pair ol { margin: 0; padding-left: 20px; color: var(--ink-2); line-height: 1.55; }
+.ph-steps .wel-step.done .wel-body { margin-top: 10px; }
+.ph-steps .note { width: 100%; }
+.ph-guide summary { display: flex; align-items: center; gap: 6px; cursor: pointer; color: var(--ink-2); list-style: none; } .ph-guide summary::-webkit-details-marker { display: none; }
+.ph-guide[open] .caret { transform: rotate(90deg); }
+.ph-guide ol { margin-top: 10px; display: flex; flex-direction: column; gap: 10px; } .ph-guide b { color: var(--ink); font-weight: 600; }
+.ph-guide .chip { vertical-align: middle; color: var(--ink); }
+.ph-link { color: var(--brass-2); }
+.ph-wake { display: flex; gap: 8px; width: 100%; } .ph-wake .input { flex: 1; }
+.ph-pair { display: flex; align-items: center; gap: 26px; padding: 8px 0 14px; } .ph-pair ol { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; font-size: 14px; }
+.ph-qr { flex: none; width: 248px; height: 248px; border-radius: var(--r-2); }
+
 @media (max-width: 1180px) {
   .br-cats { width: 190px; }
   .br-mid { width: 270px; }

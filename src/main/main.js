@@ -3,7 +3,7 @@
 
 const path = require('path');
 const fs = require('fs');
-const { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, nativeImage, Notification, protocol, net, session } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, nativeImage, Notification, protocol, net, session, powerMonitor } = require('electron');
 const { pathToFileURL } = require('url');
 
 // Perfil isolado para testes/capturas: --user-data=<pasta>
@@ -16,22 +16,10 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: t
 
 if (!shotsArg && !app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 
-const { openWithRecovery } = require('./db');
-const { Settings } = require('./services/settings');
-const { ClaudeCli } = require('./claude/cli');
-const { Projects } = require('./services/projects');
-const { Brain } = require('./services/brain');
-const { Skills } = require('./services/skills');
-const { Economy } = require('./services/economy');
-const { Usage } = require('./services/usage');
-const { Notify } = require('./services/notify');
-const { Runner } = require('./claude/runner');
-const { Scheduler } = require('./services/scheduler');
-const { Backup } = require('./services/backup');
-const { LocalActions } = require('./services/local');
-const { Updater } = require('./services/updater');
+const { createCore } = require('./core');
+const { PhoneAccess } = require('./remote/manager');
+const { takeOver } = require('./remote/shift');
 const { Island } = require('./island');
-const { Pet } = require('./services/pet');
 const { createHandlers } = require('./ipc');
 const { friendlyError } = require('./util');
 
@@ -39,17 +27,17 @@ const RENDERER = path.join(__dirname, '..', 'renderer');
 const ICON = path.join(RENDERER, 'assets', 'icon.png');
 const THEME_BAR = { grafite: { color: '#111315', symbolColor: '#9aa0a6' }, claro: { color: '#f3f1ec', symbolColor: '#4b4f55' } };
 
-let win = null; let tray = null; let quitting = false; let svc = null;
+let win = null; let tray = null; let quitting = false; let svc = null; let phone = null; let updating = false;
 
-function send(topic, payload) {
-  if (win && !win.isDestroyed()) win.webContents.send('claudio:event', { topic, payload });
-}
+function toWindow(topic, payload) { if (win && !win.isDestroyed()) win.webContents.send('claudio:event', { topic, payload }); }
+// Tudo que acontece no PC aparece na janela e nos celulares abertos.
+function send(topic, payload) { toWindow(topic, payload); if (phone) phone.broadcast(topic, payload); }
 
 function showWindow(nav) {
   if (!win) return;
   if (win.isMinimized()) win.restore();
   win.show(); win.focus();
-  if (nav) send('navigate', nav);
+  if (nav) toWindow('navigate', nav);
 }
 
 function createWindow(hidden) {
@@ -81,6 +69,9 @@ function createWindow(hidden) {
     } else { quitting = true; app.quit(); }
   });
 }
+
+// O mesmo aviso vai para o Windows e, se você estiver longe do PC, para o celular.
+function announce(n) { if (phone) phone.notify(n); showOsNotification(n); }
 
 function showOsNotification({ title, body, link }) {
   if (!Notification.isSupported()) return;
@@ -133,31 +124,15 @@ const dialogs = {
 
 async function boot() {
   const dataDir = app.getPath('userData');
-  const backupsDir = path.join(dataDir, 'backups');
-  const { db, recovered } = openWithRecovery(path.join(dataDir, 'claudio.db'), backupsDir);
-  const settings = new Settings(db);
-  const cli = new ClaudeCli(settings);
-  const projects = new Projects(db, settings);
-  const brain = new Brain(db);
-  const skills = new Skills(db);
-  const economy = new Economy(db, settings);
-  const usage = new Usage(db, settings, economy, projects);
-  const notify = new Notify(db, settings, { emit: send, showOs: showOsNotification });
-  const runner = new Runner({ db, settings, cli, projects, brain, skills, economy, usage, notify });
-  const scheduler = new Scheduler({ db, runner, notify, usage, economy, projects, emit: (t) => send(t, null) });
-  const backup = new Backup(db, settings, backupsDir);
-  const local = new LocalActions({ shell });
-  const updater = new Updater({ app, settings });
-  const pet = new Pet({ db, settings, notify, usage });
+  // O CLAUDIO sem janela (tela de senha) pode estar no ar: ele entrega o turno antes de o banco abrir aqui.
+  const pending = shotsArg ? [] : await takeOver(dataDir);
+  const core = createCore({ dataDir, app, shell, send, showOs: announce });
+  const { db, settings, projects, runner, scheduler, usage, notify, backup, updater, pet, recovered, afterCliCheck } = core;
   const island = new Island({ db, settings, projects, runner, usage, pet, isFront: () => !!win && !win.isDestroyed() && win.isVisible() && win.isFocused() });
-  svc = { db, settings, cli, projects, brain, skills, economy, usage, notify, runner, scheduler, backup, local, updater, pet, island };
-  pet.onEvent = (ev) => { send('pet', ev); island.send('pet', ev); island.push(); };
-  runner.on('finished', (r) => pet.onRun(r));
-  runner.recoverInterrupted();
+  svc = { ...core, island };
+  pet.onEvent = (ev) => { toWindow('pet', ev); island.send('pet', ev); island.push(); };
   if (!settings.get('ui.onboarded') && projects.list().length) settings.set('ui.onboarded', true); // quem já usa não vê as boas-vindas
 
-  skills.seed();
-  try { skills.scan(projects.list()); } catch { /* pasta de skills ausente */ }
   runner.on('event', (ev) => {
     send('run', ev);
     if (ev.type === 'done' && ['success', 'error'].includes(ev.status)) island.flash({ ok: ev.status === 'success', title: ev.conversation ? ev.conversation.title : '' });
@@ -173,18 +148,11 @@ async function boot() {
       if (key === 'island.enabled') { island.apply(); updateTray(); send('settings', settings.all()); }
       if (key === 'general.startWithWindows' || key === 'general.startHidden') applyLoginItem();
       if (key === 'ui.theme' && win) { try { win.setTitleBarOverlay({ ...(THEME_BAR[value] || THEME_BAR.grafite), height: 40 }); win.setBackgroundColor(value === 'claro' ? '#f3f1ec' : '#111315'); } catch { /* sem overlay */ } }
-      if (key === 'claude.path') cli.check();
+      if (key === 'claude.path') core.cli.check();
       if (key === 'usage.accountOfficial') usage.refreshAccount().then(() => send('run', { type: 'usage-updated' })).catch(() => {});
       if (key === 'update.repoOwner' || key === 'update.repoName' || key === 'update.repoToken') updater.applyFeed();
     },
-    afterCliCheck(info) {
-      const last = settings.get('claude.lastVersion');
-      if (info.version && last && last !== info.version) notify.add('atualizacao', { title: 'Claude Code atualizado', body: `Versão ${last} → ${info.version}.`, level: 'info' });
-      if (info.version) settings.set('claude.lastVersion', info.version);
-      if (info.found && info.auth && !info.auth.loggedIn) notify.add('conexao', { title: 'Claude Code sem login', body: 'Abra um terminal e rode "claude" para entrar com sua conta.', level: 'error', onceKey: 'nologin' });
-      if (info.paidEnv && info.paidEnv.length && settings.get('claude.blockPaidApi')) notify.add('atualizacao', { title: 'Chave de API detectada no sistema', body: `${info.paidEnv.join(', ')} existe nas variáveis de ambiente. O CLAUDIO remove essas variáveis ao chamar o Claude, para não cobrar fora da assinatura.`, level: 'warn', onceKey: 'paidenv' });
-      send('cli', info);
-    },
+    afterCliCheck,
     async restoreBackup(name) {
       const src = backup.resolve(name);
       await backup.now('antes-de-restaurar');
@@ -197,11 +165,20 @@ async function boot() {
       return true;
     },
     relaunchSoon() { setTimeout(() => { quitting = true; app.relaunch({ args: process.argv.slice(1).filter((a) => a !== '--hidden') }); app.exit(0); }, 600); },
-    installUpdate() { quitting = true; runner.cancelAll(); scheduler.stop(); return updater.install(); },
+    installUpdate() { quitting = true; updating = true; runner.cancelAll(); scheduler.stop(); return updater.install(); },
   };
 
   svc.setSetting = (key, value) => { settings.set(key, value); actions.onSettingChanged(key, value); };
-  const handlers = createHandlers({ app, ...svc, dialogs, shell, actions });
+  const handlers = createHandlers({ app, ...svc, dialogs, shell, actions, phone: () => phone });
+  phone = new PhoneAccess({ dataDir, handlers, version: app.getVersion(), packaged: app.isPackaged,
+    isAway: () => powerMonitor.getSystemIdleState(60) !== 'active',
+    onChange: (channel) => {
+      // O celular mexeu em algo: a janela e a ilha acompanham.
+      if (channel.startsWith('phone:')) toWindow('phone', null);
+      if (channel.startsWith('projects:') && !['projects:list', 'projects:stats'].includes(channel)) toWindow('projects', { activeProjectId: (projects.active() || {}).id || null });
+      if (channel === 'settings:set') send('settings', settings.all());
+      if (/^(projects|conv|settings):/.test(channel)) island.push();
+    } });
   ipcMain.handle('claudio:invoke', async (event, channel, payload) => {
     const url = event.senderFrame && event.senderFrame.url;
     if (!url || !url.startsWith('app://claudio/')) throw new Error('Origem não autorizada');
@@ -223,16 +200,12 @@ async function boot() {
   if (!shotsArg) { createTray(); island.apply(); }
   applyLoginItem();
 
-  cli.check().then((info) => actions.afterCliCheck(info)).catch(() => {});
-  scheduler.start();
-  pet.start();
-  setTimeout(() => { usage.scan().then(() => send('run', { type: 'usage-updated' })).catch(() => {}); }, 4000);
-  setInterval(() => { usage.scan().then(() => send('run', { type: 'usage-updated' })).catch(() => {}); }, 10 * 60 * 1000);
-  const refreshAccount = () => usage.refreshAccount().then(() => { send('run', { type: 'usage-updated' }); island.push(); }).catch(() => {});
-  setTimeout(refreshAccount, 2500);
-  setInterval(refreshAccount, 5 * 60 * 1000);
-  setTimeout(() => backup.auto().catch(() => {}), 15000);
-  setInterval(() => backup.auto().catch(() => {}), 6 * 3600 * 1000);
+  core.startJobs({ onAccount: () => island.push() });
+  if (!shotsArg) {
+    const late = await phone.start();
+    // Conversas que o celular tinha deixado rodando continuam daqui, na mesma sessão.
+    for (const conversationId of [...pending, ...late]) runner.resume(conversationId).catch(() => {});
+  }
 
   if (updater.supported) {
     const autoCheck = () => { if (settings.get('update.autoCheck')) updater.check().catch(() => {}); };
@@ -267,6 +240,10 @@ app.on('web-contents-created', (_e, contents) => {
 });
 
 app.on('second-instance', () => showWindow());
-app.on('before-quit', () => { quitting = true; if (svc) { svc.island.close(); svc.pet.stop(); svc.runner.cancelAll(); svc.scheduler.stop(); } });
-app.on('will-quit', () => { if (svc) svc.db.close(); });
+app.on('before-quit', () => { quitting = true; if (svc) { svc.island.close(); svc.pet.stop(); svc.runner.cancelAll(); svc.scheduler.stop(); } if (phone) phone.stop(); });
+app.on('will-quit', () => {
+  if (svc) svc.db.close();
+  // Atualizando, o executável precisa ficar livre para ser trocado.
+  if (phone && svc && !updating && !shotsArg && svc.updater.snapshot().status !== 'downloaded') phone.handOver();
+});
 app.on('window-all-closed', () => { if (quitting || shotsArg) app.quit(); });

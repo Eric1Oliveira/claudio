@@ -1,6 +1,6 @@
 // Início: voltar ao que estava fazendo em um clique, ou começar algo novo no projeto aberto.
 import { h, icon, btn, fmt, mount, empty } from '../ui.js';
-import { state, call, go, on, activeProject } from '../store.js';
+import { state, remote, call, go, on, activeProject } from '../store.js';
 import { windowSummary, gauge, convStatus } from '../widgets.js';
 import { addProject, setActive } from '../app.js';
 
@@ -13,7 +13,7 @@ export default async function home(root) {
   const ta = h('textarea', { class: 'composer-input', rows: 1, 'aria-label': 'Novo pedido' });
   const ask = h('div', { class: 'composer home-ask' }, h('div', { class: 'composer-box' }, ta, btn('Enviar', { kind: 'primary', icon: 'send', onClick: start })));
   ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = Math.min(180, ta.scrollHeight) + 'px'; });
-  ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); start(); } });
+  ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !remote) { e.preventDefault(); start(); } });
   function start() { const text = ta.value.trim(); if (!text) { ta.focus(); return; } state.pendingPrompt = text; go('chat', { novo: '1' }); }
 
   const running = () => new Set(state.activeRuns.map((r) => r.conversationId));
@@ -49,21 +49,21 @@ export default async function home(root) {
   let turn = 0;
   async function render() {
     const p = activeProject(); const mine = ++turn;
-    if (!p) { mount(body, empty({ center: true, title: 'Escolha a pasta de um projeto', text: 'O Claude trabalha sempre dentro da pasta de um projeto seu.', action: btn('Escolher pasta', { kind: 'primary', icon: 'folder', onClick: addProject }) })); return; }
+    if (!p) { mount(body, empty(remote ? { center: true, title: 'Nenhum projeto ainda', text: 'Adicione a pasta do projeto no CLAUDIO do PC. Ele aparece aqui na hora.' } : { center: true, title: 'Escolha a pasta de um projeto', text: 'O Claude trabalha sempre dentro da pasta de um projeto seu.', action: btn('Escolher pasta', { kind: 'primary', icon: 'folder', onClick: addProject }) })); return; }
     const [convs, eco, scheds] = await Promise.all([call('conv:list', { projectId: p.id }), call('economy:summary', { days: 30 }), call('schedules:list')]);
     if (mine !== turn) return;
     const chats = convs.filter((c) => c.kind !== 'agendada'); const w = windowSummary(state.window); const s = eco.summary;
-    ta.placeholder = `O que você quer fazer em ${p.name}?`;
+    ta.placeholder = remote ? 'O que você quer fazer?' : `O que você quer fazer em ${p.name}?`;
     const typing = document.activeElement === ta;
     const next = scheds.find((x) => x.enabled && x.next_run_at); const saved = s.enough && s.percent >= 0.01;
 
     mount(body, h('div', { class: 'home' }, problem(),
       h('section', { class: 'home-hero' }, h('div', { class: 'home-hello' }, h('h1', p.name), h('span', { class: 'sp' }),
-        btn('Abrir pasta', { kind: 'ghost', size: 'sm', icon: 'folder', onClick: () => call('local:action', { projectId: p.id, action: 'open-folder' }) }), btn('VS Code', { kind: 'ghost', size: 'sm', icon: 'code', onClick: () => call('local:action', { projectId: p.id, action: 'open-vscode' }) })),
+        remote ? null : btn('Abrir pasta', { kind: 'ghost', size: 'sm', icon: 'folder', onClick: () => call('local:action', { projectId: p.id, action: 'open-folder' }) }), remote ? null : btn('VS Code', { kind: 'ghost', size: 'sm', icon: 'code', onClick: () => call('local:action', { projectId: p.id, action: 'open-vscode' }) })),
       ask, resumeBlock(chats[0])),
       chats.length > 1 ? h('section', h('div', { class: 'home-head' }, h('h2', 'Outras conversas'), h('span', { class: 'sp' }), btn('Ver todas', { kind: 'ghost', size: 'sm', onClick: () => go('projetos', { p: p.id }) })),
         h('div', { class: 'home-convs' }, chats.slice(1, 6).map((c) => h('button', { class: 'ov-row', onclick: () => open(c.id) }, icon('chat'), h('span', { class: 'grow ellipsis' }, c.title), convStatus(c, { running: running().has(c.id), quiet: true }), h('span', { class: 'muted small nowrap' }, fmt.rel(c.updated_at)))))) : null,
-      h('section', h('div', { class: 'home-head' }, h('h2', 'Projetos'), h('span', { class: 'sp' }), btn('Adicionar', { kind: 'ghost', size: 'sm', icon: 'plus', onClick: addProject })),
+      h('section', h('div', { class: 'home-head' }, h('h2', 'Projetos'), h('span', { class: 'sp' }), remote ? null : btn('Adicionar', { kind: 'ghost', size: 'sm', icon: 'plus', onClick: addProject })),
         h('div', { class: 'home-projects' }, state.projects.slice(0, 6).map(projectCard)),
         state.projects.length > 6 ? h('button', { class: 'linkish quiet', onclick: () => go('projetos') }, `Ver os ${state.projects.length} projetos`) : null),
       h('section', { class: 'home-facts' },
@@ -74,7 +74,7 @@ export default async function home(root) {
   }
 
   await render();
-  ta.focus();
+  if (!remote) ta.focus(); // no celular o teclado cobriria a tela
   offs.push(on('active-project', render), on('usage', render), on('cli', render), on('projects', render));
   return { cleanup: () => { turn++; offs.forEach((f) => f()); } };
 }

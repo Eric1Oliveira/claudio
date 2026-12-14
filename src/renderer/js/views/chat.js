@@ -1,6 +1,6 @@
 // Conversa com o Claude: mensagens, resposta ao vivo, perguntas clicáveis e o campo de pedido.
 import { h, icon, btn, fmt, mount, menu, modal, confirmDialog, promptDialog, toast, debounce, empty, input } from '../ui.js';
-import { state, call, go, on, activeProject, refreshProjects } from '../store.js';
+import { state, remote, call, go, on, activeProject, refreshProjects } from '../store.js';
 import { renderMarkdown } from '../markdown.js';
 import { modelLabel, EFFORT_LABEL, convStatus } from '../widgets.js';
 import { addProject, setActive } from '../app.js';
@@ -24,6 +24,9 @@ export default async function chat(root, params) {
 
   function freshOpts() { return { model: 'auto', effort: 'auto', skillMode: 'inherit', skills: null, toolsProfile: null, permissionMode: null, profileId: null }; }
   const running = () => !!convId && state.activeRuns.some((r) => r.conversationId === convId);
+  // No celular, a lista e a conversa são telas separadas, e o teclado só abre quando a pessoa toca no campo.
+  const pane = (open) => document.getElementById('app').classList.toggle('in-chat', remote && open);
+  const focusField = () => { if (!remote) ta.focus(); };
   const economyOn = () => !!state.ecoProfileId && !!project && project.profile_id === state.ecoProfileId;
 
   // ---------- estrutura ----------
@@ -31,7 +34,7 @@ export default async function chat(root, params) {
   const searchEl = input('', { placeholder: 'Buscar conversa', onInput: (v) => { filter = v.toLowerCase(); renderList(); }, cls: 'chat-search' });
   const archBtn = btn('', { icon: 'archive', kind: 'ghost', title: 'Mostrar arquivadas', onClick: () => { showArchived = !showArchived; archBtn.classList.toggle('on', showArchived); loadList(); } });
   const aside = h('aside', { class: 'chat-aside' },
-    h('div', { class: 'chat-aside-head' }, btn('Nova conversa', { icon: 'plus', onClick: () => newConversation() }), archBtn), searchEl, listEl);
+    h('div', { class: 'chat-aside-head' }, btn('Nova conversa', { icon: 'plus', onClick: () => (remote ? go('chat', { novo: '1' }) : newConversation()) }), archBtn), searchEl, listEl);
   const headEl = h('header', { class: 'chat-head' });
   const inner = h('div', { class: 'thread-inner' });
   const threadEl = h('div', { class: 'thread', role: 'log' }, inner);
@@ -47,7 +50,7 @@ export default async function chat(root, params) {
   root.append(h('div', { class: 'view-body flush chat' }, aside, mainEl));
 
   ta.addEventListener('input', () => { autosize(); drafts.set(draftKey(), ta.value); if (ask) ask.hold(); else schedulePreview(); });
-  ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
+  ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !remote) { e.preventDefault(); send(); } });
   const draftKey = () => convId || `novo:${project ? project.id : 0}`;
   function setText(v) { ta.value = v; if (v) drafts.set(draftKey(), v); else drafts.delete(draftKey()); autosize(); }
   function autosize() { ta.style.height = 'auto'; ta.style.height = Math.min(220, ta.scrollHeight) + 'px'; }
@@ -78,7 +81,7 @@ export default async function chat(root, params) {
   }
 
   async function openConversation(id) {
-    const turn = reset(id);
+    const turn = reset(id); pane(!!id);
     if (!id) { conv = null; messages = []; renderAll(); return; }
     let snaps = [];
     try {
@@ -90,7 +93,7 @@ export default async function chat(root, params) {
       if (turn !== opening) return;
       conv = c; messages = ms;
     } catch { if (turn !== opening) return; conv = null; messages = []; }
-    if (!conv) { convId = null; state.openConversation = null; queue = null; renderAll(); return; } // conversa apagada
+    if (!conv) { convId = null; state.openConversation = null; queue = null; pane(false); renderAll(); return; } // conversa apagada
     if (!project || conv.project_id !== project.id) {
       const other = state.projects.find((p) => p.id === conv.project_id);
       if (other) { project = other; await setActive(other.id); await loadList(); if (turn !== opening) return; }
@@ -102,10 +105,12 @@ export default async function chat(root, params) {
   }
 
   function newConversation() {
-    reset(null); conv = null; messages = [];
+    reset(null); conv = null; messages = []; pane(true);
     if (location.hash.includes('c=')) history.replaceState(null, '', '#/chat');
-    renderAll(); ta.focus(); schedulePreview();
+    renderAll(); focusField(); schedulePreview();
   }
+  // A conversa aberta deixou de existir aqui: conversa nova no PC, lista no celular.
+  function leaveConversation() { newConversation(); pane(false); }
 
   // ---------- render ----------
   function renderAll() { setText(drafts.get(draftKey()) || ''); renderList(); renderHead(); renderThread(); renderAsk(); renderComposer(); }
@@ -127,16 +132,17 @@ export default async function chat(root, params) {
   }
 
   function renderHead() {
-    if (!project) { mount(headEl); return; }
-    if (!conv) { mount(headEl, h('div', { class: 'chat-title' }, h('h1', { class: 'static' }, 'Nova conversa'), h('span', { class: 'muted small' }, project.name))); return; }
+    const back = remote ? btn('', { kind: 'ghost', icon: 'chevron-left', title: 'Voltar para as conversas', onClick: () => { if (location.hash === '#/chat') pane(false); else go('chat'); } }) : null;
+    if (!project) { mount(headEl, back); return; }
+    if (!conv) { mount(headEl, back, h('div', { class: 'chat-title' }, h('h1', { class: 'static' }, 'Nova conversa'), h('span', { class: 'muted small' }, project.name))); return; }
     const c = cacheInfo(); const long = (conv.last_context_tokens || 0) > (state.settings['economy.warnContextTokens'] || 120000);
-    mount(headEl,
+    mount(headEl, back,
       h('div', { class: 'chat-title' }, h('h1', { class: 'ellipsis', title: 'Clique para renomear', onclick: rename }, conv.title),
         h('div', { class: 'chat-facts' }, h('span', project.name), conv.last_model ? h('span', modelLabel(conv.last_model)) : null,
           c && c.warm ? h('span', { class: 'good', title: `O Claude ainda tem tudo fresco por uns ${fmt.n(c.left, 'minuto', 'minutos')}. Continuar agora custa 10% do normal.` }, icon('bolt', 'i-sm'), 'Contexto pronto') : null,
           long ? h('span', { class: 'attn', title: `Cada mensagem reenvia ${fmt.tokens(conv.last_context_tokens)} tokens de conversa.` }, icon('layers', 'i-sm'), 'Conversa longa') : null)),
       h('div', { class: 'row' },
-        long ? btn('Continuar em conversa nova', { size: 'sm', icon: 'refresh', title: 'Leva um resumo do que foi feito e gasta menos', onClick: continueFresh }) : null,
+        long && !remote ? btn('Continuar em conversa nova', { size: 'sm', icon: 'refresh', title: 'Leva um resumo do que foi feito e gasta menos', onClick: continueFresh }) : null,
         btn('', { kind: 'ghost', size: 'sm', icon: 'more', title: 'Mais ações', onClick: (e) => menu(e.currentTarget, [
           { label: 'Renomear', icon: 'pencil', onClick: rename },
           { label: 'Continuar em conversa nova', sub: 'Leva um resumo desta, sem gastar', icon: 'refresh', onClick: continueFresh },
@@ -153,7 +159,7 @@ export default async function chat(root, params) {
   function renderThread() {
     nodes.clear();
     if (!project) {
-      mount(inner, empty({ center: true, title: 'Escolha a pasta de um projeto', text: 'O Claude trabalha sempre dentro da pasta de um projeto seu.', action: btn('Escolher pasta', { kind: 'primary', icon: 'folder', onClick: addProject }) }));
+      mount(inner, empty(remote ? { center: true, title: 'Nenhum projeto ainda', text: 'Adicione a pasta do projeto no CLAUDIO do PC. Ele aparece aqui na hora.' } : { center: true, title: 'Escolha a pasta de um projeto', text: 'O Claude trabalha sempre dentro da pasta de um projeto seu.', action: btn('Escolher pasta', { kind: 'primary', icon: 'folder', onClick: addProject }) }));
       return;
     }
     if (!messages.length && !live.size) { mount(inner, renderStarter()); return; }
@@ -225,7 +231,7 @@ export default async function chat(root, params) {
   function renderComposer() {
     const busy = running();
     stopBtn.hidden = !busy; sendBtn.hidden = busy; ta.disabled = !project;
-    ta.placeholder = busy ? 'O Claude está trabalhando. Se quiser, já escreva o próximo pedido.' : ask ? 'Ou responda com suas palavras…' : conv ? 'Escreva a próxima mensagem…' : 'O que você quer fazer?  (Enter envia)';
+    ta.placeholder = busy ? remote ? 'O Claude está trabalhando…' : 'O Claude está trabalhando. Se quiser, já escreva o próximo pedido.' : ask ? 'Ou responda com suas palavras…' : conv ? 'Escreva a próxima mensagem…' : remote ? 'O que você quer fazer?' : 'O que você quer fazer?  (Enter envia)';
     if (!project || !preview || ask) { mount(chipsEl); mount(localEl); return; }
     const p = preview; const lists = state.lists;
     const changed = [opts.skillMode !== 'inherit', opts.toolsProfile, opts.profileId].filter(Boolean).length;
@@ -385,11 +391,11 @@ export default async function chat(root, params) {
   async function archive() {
     const was = conv.archived;
     await call('conv:archive', { conversationId: convId, archived: !was });
-    toast(was ? 'Conversa desarquivada' : 'Conversa arquivada'); newConversation(); loadList();
+    toast(was ? 'Conversa desarquivada' : 'Conversa arquivada'); leaveConversation(); loadList();
   }
   async function remove() {
     if (!(await confirmDialog({ title: 'Apagar esta conversa?', message: 'As mensagens somem do CLAUDIO. O histórico de consumo continua. Não dá para desfazer.', confirmLabel: 'Apagar', danger: true }))) return;
-    await call('conv:remove', { conversationId: convId }); newConversation(); loadList();
+    await call('conv:remove', { conversationId: convId }); leaveConversation(); loadList();
   }
   async function continueFresh() {
     const c = await call('conv:continueFresh', { conversationId: convId });
@@ -416,7 +422,13 @@ export default async function chat(root, params) {
     } else if (l) l.push(ev);
   }
   offs.push(on('run', (ev) => { if (ev.projectId && project && ev.projectId === project.id && ['start', 'done'].includes(ev.type)) loadList(); onRun(ev); }));
-  offs.push(on('active-project', async (id) => { if (project && project.id === id) return; project = activeProject(); newConversation(); await loadList(); runPreview(); }));
+  offs.push(on('active-project', async (id) => { if (project && project.id === id) return; project = activeProject(); leaveConversation(); await loadList(); runPreview(); }));
+  offs.push(on('resync', async () => {
+    loadList(); const id = convId; if (!id) return;
+    const now = await call('conv:messages', { conversationId: id }, { quiet: true }).catch(() => null);
+    const last = (list) => (list.length ? list[list.length - 1].id : 0);
+    if (now && id === convId && (live.size || running() || last(now) !== last(messages))) await openConversation(id);
+  }));
   offs.push(on('projects', () => { const p = activeProject(); if (p && project && p.id === project.id) project = p; }));
   let ticks = 0;
   const tick = setInterval(() => {
@@ -433,7 +445,7 @@ export default async function chat(root, params) {
   document.addEventListener('keydown', keys);
   offs.push(() => document.removeEventListener('keydown', keys));
   offs.push(on('focus-composer', () => ta.focus()), on('new-chat', () => { if (convId || messages.length) newConversation(); else ta.focus(); }));
-  offs.push(() => { if (ask) ask.hold(); clearLive(); opening++; state.openConversation = null; });
+  offs.push(() => { pane(false); if (ask) ask.hold(); clearLive(); opening++; state.openConversation = null; });
 
   // Pedido escrito na tela inicial: chega aqui já para enviar.
   async function takePending() {
@@ -445,15 +457,15 @@ export default async function chat(root, params) {
   await loadList();
   if (params.novo) newConversation(); else await openConversation(convId);
   runPreview();
-  if (!ask) ta.focus();
+  if (!ask) focusField();
   takePending();
 
   return {
     cleanup: () => offs.forEach((f) => f()),
     update: async (p) => {
       if (p.novo) { newConversation(); takePending(); return; }
-      const id = p.c ? Number(p.c) : null;
-      if (id !== convId) { await openConversation(id); renderList(); runPreview(); if (!ask) ta.focus(); }
+      const id = p.c ? Number(p.c) : null; pane(!!id);
+      if (id !== convId) { await openConversation(id); renderList(); runPreview(); if (!ask) focusField(); }
     },
   };
 }

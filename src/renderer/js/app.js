@@ -1,6 +1,6 @@
 // Inicialização, navegação, barra de status e eventos vindos do processo principal.
-import { h, icon, mount, fmt, menu, modal, toast } from './ui.js';
-import { state, on, emit, call, go, parseHash, activeProject, refreshProjects, setSetting } from './store.js';
+import { h, icon, btn, mount, fmt, menu, modal, toast, empty } from './ui.js';
+import { state, remote, on, emit, call, go, parseHash, activeProject, refreshProjects, setSetting } from './store.js';
 import { windowSummary, gauge, PHASE } from './widgets.js';
 import { Mascot } from './mascot.js';
 import { openPalette } from './palette.js';
@@ -40,8 +40,9 @@ function applyLook() {
   document.documentElement.dataset.theme = s['ui.theme'] === 'claro' ? 'claro' : 'grafite';
   document.documentElement.classList.toggle('reduce-motion', !!s['ui.reduceMotion']);
   const app = document.getElementById('app');
-  app.classList.toggle('collapsed', !!s['ui.sidebarCollapsed']);
-  app.classList.toggle('focus', !!s['ui.focusMode']);
+  app.classList.toggle('collapsed', !remote && !!s['ui.sidebarCollapsed']);
+  app.classList.toggle('focus', !remote && !!s['ui.focusMode']);
+  const bar = document.querySelector('meta[name="theme-color"]'); if (bar) bar.content = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
   const fb = document.getElementById('focusBtn'); fb.classList.toggle('on', !!s['ui.focusMode']);
   fb.querySelector('span').textContent = s['ui.focusMode'] ? 'Sair do foco' : 'Foco';
 }
@@ -51,8 +52,15 @@ function renderNav() {
   const more = s['ui.navMore'] || NAV_MORE.some((n) => n.id === here);
   const item = (n) => h('button', { class: 'nav-item', 'aria-current': here === n.id ? 'page' : null, title: (n.tip || n.label) + (n.key ? ` (Ctrl+${n.key})` : ''), onclick: () => go(n.id) },
     icon(n.icon), h('span', { class: 'nav-label' }, n.label),
-    n.id === 'notificacoes' && state.unread ? h('span', { class: 'nav-badge' }, state.unread > 99 ? '99+' : state.unread) : null,
+    n.id === 'notificacoes' ? badge() : null,
     n.id === 'chat' && state.activeRuns.length ? h('span', { class: 'nav-live', title: 'O Claude está trabalhando' }) : null);
+  const badge = () => (state.unread ? h('span', { class: 'nav-badge' }, state.unread > 99 ? '99+' : state.unread) : null);
+  if (remote) { // barra de baixo: o dia a dia e "Mais"
+    const rest = [...NAV_MORE.filter((n) => n.id !== 'robo'), ...NAV_FOOT];
+    mount(document.getElementById('nav'), NAV.map(item), h('button', { class: 'nav-item', 'aria-haspopup': 'menu', 'aria-current': rest.some((n) => n.id === here) ? 'page' : null,
+      onclick: (e) => menu(e.currentTarget, rest.map((n) => ({ label: n.label, sub: n.id === 'notificacoes' && state.unread ? fmt.n(state.unread, 'aviso novo', 'avisos novos') : n.id === 'config' ? null : n.tip, icon: n.icon, onClick: () => go(n.id) }))) }, icon('more'), h('span', { class: 'nav-label' }, 'Mais'), badge()));
+    return;
+  }
   mount(document.getElementById('nav'), NAV.map(item),
     h('button', { class: 'nav-item nav-more', 'aria-expanded': String(!!more), title: more ? 'Mostrar menos' : 'Consumo, economia, agendador, skills, modelos e robô', onclick: () => setSetting('ui.navMore', !more) }, icon('chevron-right'), h('span', { class: 'nav-label' }, 'Mais')),
     more ? NAV_MORE.map(item) : null, h('div', { class: 'nav-gap' }), NAV_FOOT.map(item),
@@ -86,7 +94,7 @@ function openProjectMenu() {
   const when = (p) => (p.last_conversation_at ? `Última conversa ${fmt.rel(p.last_conversation_at)}` : 'Nenhuma conversa ainda');
   menu(anchor, [...state.projects.map((p) => ({ label: p.name, sub: p.exists ? when(p) : 'A pasta não foi encontrada', checked: p.id === state.activeProjectId, onClick: () => setActive(p.id) })),
     state.projects.length ? { sep: true } : { header: 'Nenhum projeto ainda' },
-    { label: 'Adicionar projeto…', icon: 'plus', onClick: addProject }, { label: 'Ver todos os projetos', icon: 'folder', onClick: () => go('projetos') }], { width: 340 });
+    ...(remote ? [] : [{ label: 'Adicionar projeto…', icon: 'plus', onClick: addProject }]), { label: 'Ver todos os projetos', icon: 'folder', onClick: () => go('projetos') }], { width: 340 });
 }
 
 export async function setActive(id) {
@@ -207,6 +215,9 @@ function onMainEvent({ topic, payload }) {
     emit('notification', payload);
     return;
   }
+  // Voltou a conexão do celular: o que aconteceu nesse meio-tempo é buscado de novo.
+  if (topic === 'resync') { refreshStatus().then(refreshProjects).catch(() => {}).then(() => emit('resync')); return; }
+  if (topic === 'phone') { emit('phone'); return; }
   if (topic === 'navigate') {
     const p = payload || {};
     if (p.view === 'chat') { if (p.newConversation) newChat(); else go('chat', { c: p.conversationId }); }
@@ -235,7 +246,7 @@ function keys(e) {
     : { n: newChat, k: openPalette, l: focusComposer, ',': () => go('config'), '/': showHelp }[k];
   if (act) { e.preventDefault(); act(); }
 }
-export function newChat() { if (state.route.view === 'chat') emit('new-chat'); else go('chat', { novo: '1' }); }
+export function newChat() { if (state.route.view === 'chat' && !remote) emit('new-chat'); else go('chat', { novo: '1' }); }
 function focusComposer() { if (state.route.view === 'chat') emit('focus-composer'); else go('chat'); }
 
 async function boot() {
@@ -256,9 +267,10 @@ async function boot() {
   document.addEventListener('keydown', keys);
   on('settings', () => { applyLook(); renderNav(); renderStatus(); mascot && mascot.configure(state.settings); });
   on('projects', renderProjectSwitch);
-  mascot = new Mascot(document.getElementById('bench'), state.settings);
+  if (!remote) mascot = new Mascot(document.getElementById('bench'), state.settings);
   window.addEventListener('resize', () => mascot && mascot.relayout());
   setInterval(refreshStatus, 60000);
+  if (!location.hash && remote) location.hash = '#/overview';
   if (!location.hash) {
     const last = state.settings['update.lastRoute'];
     location.hash = !state.projects.length && !state.settings['ui.onboarded'] ? '#/bemvindo' : last && /^#\/[\w-]+/.test(last) && !last.startsWith('#/bemvindo') ? last : '#/overview';
@@ -269,6 +281,10 @@ async function boot() {
 window.addEventListener('unhandledrejection', (e) => console.error('Erro não tratado:', e.reason && e.reason.stack ? e.reason.stack : e.reason));
 window.addEventListener('error', (e) => console.error('Erro:', e.error && e.error.stack ? e.error.stack : e.message));
 
-boot().catch((e) => { document.getElementById('main').textContent = 'Falha ao iniciar a interface: ' + e.message; });
+boot().catch((e) => {
+  const main = document.getElementById('main');
+  if (remote) mount(main, empty({ center: true, title: 'Não deu para abrir', text: e.message, action: btn('Tentar de novo', { kind: 'primary', icon: 'refresh', onClick: () => location.reload() }) }));
+  else main.textContent = 'Falha ao iniciar a interface: ' + e.message;
+});
 
 export { refreshStatus };

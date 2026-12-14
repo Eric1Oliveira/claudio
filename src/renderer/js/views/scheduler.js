@@ -1,5 +1,5 @@
 import { h, icon, btn, fmt, mount, field, input, textarea, select, toggle, confirmDialog, toast, modal, empty, eyebrow } from '../ui.js';
-import { state, call, go, on, setSetting } from '../store.js';
+import { state, remote, call, go, on, setSetting } from '../store.js';
 import { renderMarkdown } from '../markdown.js';
 
 const WD = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
@@ -35,7 +35,7 @@ export default async function scheduler(root, params) {
       h('div', { class: 'note info', style: { marginBottom: '18px' } }, icon('info'), h('div', { class: 'grow' },
         'Os agendamentos rodam com o CLAUDIO aberto ou minimizado na bandeja. ', s['general.closeToTray'] ? 'Fechar a janela mantém o app na bandeja. ' : h('b', 'Fechar a janela encerra o app (ajuste em Configurações). '),
         s['general.startWithWindows'] ? 'Ele inicia junto com o Windows.' : 'Ative "Iniciar com o Windows" para não perder horários depois de reiniciar o PC.'),
-      !s['general.startWithWindows'] ? btn('Iniciar com o Windows', { size: 'sm', onClick: async () => { await setSetting('general.startWithWindows', true); toast('O CLAUDIO vai iniciar com o Windows, na bandeja'); render(); } }) : null),
+      !remote && !s['general.startWithWindows'] ? btn('Iniciar com o Windows', { size: 'sm', onClick: async () => { await setSetting('general.startWithWindows', true); toast('O CLAUDIO vai iniciar com o Windows, na bandeja'); render(); } }) : null),
 
       h('section', { class: 'section' }, eyebrow('Agendamentos'),
         list.length ? h('table', { class: 'table sched-table' },

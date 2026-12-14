@@ -537,6 +537,89 @@ t('robô: foco termina e lembrete atrasado avisa', () => {
   p.tick(Date.now() + 3600000); eq(p.s.reminders, []); eq(petNotes.slice(1).map((n) => [n[1], n[2]]), [['Lembrete (atrasado)', 'antes'], ['Lembrete (atrasado)', 'ligar']]); ok(p.report().total >= 0);
 });
 
+console.log('celular');
+{
+  const push = src('remote/push.js'); const { qrMatrix } = src('remote/qr.js'); const channels = src('remote/channels.js'); const { RemoteStore } = src('remote/store.js'); const { RemoteServer, phonePage, listFiles } = src('remote/server.js');
+  const { cleanWakeUrl } = src('remote/manager.js'); const { servedAt } = src('remote/tailscale.js'); const win = src('remote/windows.js'); const shift = src('remote/shift.js'); const nodeCrypto = require('crypto'); const http = require('http');
+
+  t('aviso cifrado bate com o exemplo da RFC 8291', () => {
+    const body = push.encrypt('When I grow up, I want to be a watermelon', { p256dh: 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4', auth: 'BTBZMqHH6r4Tts7J_aSIgg' }, { privateKey: 'yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw', salt: 'DGv6ra1nlYgDCS1FRnbzlw' });
+    eq(body.toString('base64url'), 'DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN');
+  });
+  t('aviso: assinatura vale, não leva dado pessoal e só sai para serviços de navegador', () => {
+    const vapid = push.createVapid(); const [h, p, s] = push.vapidToken('https://fcm.googleapis.com/fcm/send/abc', vapid).split('.');
+    const pub = Buffer.from(vapid.publicKey, 'base64url'); const key = nodeCrypto.createPublicKey({ format: 'jwk', key: { kty: 'EC', crv: 'P-256', x: pub.subarray(1, 33).toString('base64url'), y: pub.subarray(33).toString('base64url') } });
+    ok(nodeCrypto.verify('sha256', Buffer.from(`${h}.${p}`), { key, dsaEncoding: 'ieee-p1363' }, Buffer.from(s, 'base64url')), 'assinatura');
+    const claim = JSON.parse(Buffer.from(p, 'base64url')); eq(claim.aud, 'https://fcm.googleapis.com'); eq(claim.sub, 'mailto:claudio@example.com'); ok(claim.exp * 1000 - Date.now() < 24 * 3600e3);
+    const keys = { p256dh: vapid.publicKey, auth: Buffer.alloc(16).toString('base64url') };
+    ok(push.validSubscription({ endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys }));
+    for (const endpoint of ['http://fcm.googleapis.com/x', 'https://127.0.0.1/x', 'https://fcm.googleapis.com.invasor.io/x', 'nada']) eq(push.validSubscription({ endpoint, keys }), null, endpoint);
+  });
+  t('código QR: tamanho pela quantidade de texto e cantos no lugar', () => {
+    const m = qrMatrix('https://exemplo.tail000000.ts.net/#/parear?k=AbCdEfGhIjKlMnOpQrStUv'); eq(m.length, 33); ok(m.every((r) => r.length === 33));
+    for (const [y, x] of [[0, 0], [0, 26], [26, 0]]) { eq(m[y].slice(x, x + 7).map(Number), [1, 1, 1, 1, 1, 1, 1]); eq(m[y + 1].slice(x, x + 7).map(Number), [1, 0, 0, 0, 0, 0, 1]); }
+    let big = null; try { qrMatrix('x'.repeat(2000)); } catch (e) { big = e; } ok(big, 'texto grande demais avisa');
+  });
+  t('celular não abre programas, não troca executável nem vê credenciais', () => {
+    const no = (c, p = {}) => { let e = null; try { channels.check(c, p); } catch (x) { e = x; } ok(e, `${c} devia ser recusado`); };
+    for (const c of ['remote:status', 'remote:pair', 'remote:prepare', 'claude:pickExecutable', 'projects:add', 'projects:changePath', 'backup:restore', 'data:import', 'data:export', 'update:install', 'app:openExternal', 'app:openDataDir', 'constructor', '__proto__', 'nada:existe']) no(c);
+    for (const key of ['claude.path', 'claude.blockPaidApi', 'claude.globalDirs', 'update.repoOwner', 'update.repoToken', 'general.startWithWindows', 'island.enabled']) no('settings:set', { key });
+    no('local:action', { action: 'open-folder' }); no('local:action', { action: 'open-vscode' });
+    channels.check('run:answer', {}); channels.check('settings:set', { key: 'ui.theme' }); channels.check('local:action', { action: 'git-status' });
+    const seen = channels.clean('app:bootstrap', { settings: { 'update.repoToken': 'ghp_segredo', 'claude.path': 'C:\\x', 'ui.theme': 'claro' } }).settings; ok(!JSON.stringify(seen).includes('segredo')); eq(seen['ui.theme'], 'claro');
+    const main = fs.readFileSync(path.join(here, '..', 'src', 'main', 'ipc.js'), 'utf8'); for (const c of channels.ALLOWED) ok(main.includes(`'${c}'`), `${c} não existe mais no app`);
+  });
+  t('link da Alexa: só aceita o disparo do Voice Monkey', () => {
+    eq(cleanWakeUrl('  https://api-v3.voicemonkey.io/trigger?token=a&device=ligar-pc '), 'https://api-v3.voicemonkey.io/trigger?token=a&device=ligar-pc'); eq(cleanWakeUrl(''), '');
+    for (const u of ['http://api-v3.voicemonkey.io/trigger?token=a', 'https://voicemonkey.io.invasor.io/trigger?token=a', 'https://api-v3.voicemonkey.io/trigger', 'javascript:alert(1)', 'oi']) { let e = null; try { cleanWakeUrl(u); } catch (x) { e = x; } ok(e, u); }
+  });
+  t('Tailscale e Windows: lê o endereço publicado e monta a tarefa com aspas certas', () => {
+    eq(servedAt({ Web: { 'pc.rede.ts.net:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:47615' } } } } }), 'http://127.0.0.1:47615'); eq(servedAt({}), null); eq(servedAt(null), null);
+    eq(win.taskArguments({ exe: 'C:\\A B\\CLAUDIO.exe', script: 'C:\\A B\\s.js', dataDir: 'C:\\D E' }), '/d /s /c "set ELECTRON_RUN_AS_NODE=1&& "C:\\A B\\CLAUDIO.exe" "C:\\A B\\s.js" "--data=C:\\D E""');
+    const ps = win.prepareScript({ exe: "C:\\D'Ávila\\CLAUDIO.exe", script: 's.js', dataDir: 'd', user: "PC\\D'Ávila", result: 'r.json' }); ok(ps.includes("'PC\\D''Ávila'"), 'apóstrofo não quebra o script'); ok(!/WriteAllText[^\n]*[Pp]assword/.test(ps), 'senha nunca vai para arquivo');
+  });
+  t('página do celular: usa a mesma interface, com tudo que ela pede disponível', () => {
+    const html = phonePage(); ok(html.includes('js/remote/boot.js') && html.includes('css/remote.css') && html.includes('manifest.webmanifest') && !html.includes('src="js/app.js"'));
+    const files = listFiles(); for (const [, f] of html.matchAll(/(?:src|href)="((?:js|css|assets)\/[^"]+)"/g)) ok(files.includes(`/${f}`), f); ok(!files.some((f) => f.includes('island')), 'a ilha é só do PC');
+    for (const f of files.filter((x) => x.endsWith('.js'))) for (const [, dep] of fs.readFileSync(path.join(here, '..', 'src', 'renderer', f), 'utf8').matchAll(/(?:from|import\()\s*'(\.[^']+)'/g)) ok(files.includes(path.posix.join(path.posix.dirname(f), dep)), `${f} → ${dep}`);
+  });
+
+  // Servidor de verdade, numa porta livre
+  const dir = path.join(tmp, 'celular'); const port = await new Promise((r) => { const s = http.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+  const store = new RemoteStore(dir); store.set({ enabled: true, port }); const seen = [];
+  const server = new RemoteServer({ store, version: '9.9.9', localSecret: 'chave-local', onChange: (c) => seen.push(c), takeover: async () => [7], handlers: { 'projects:list': async () => [{ id: 1 }], 'settings:all': async () => ({ 'update.repoToken': 'ghp_x' }), 'claude:pickExecutable': async () => { throw new Error('nunca'); } } });
+  const ask = (p, { method = 'GET', headers = {}, body } = {}) => new Promise((resolve, reject) => { const r = http.request({ host: '127.0.0.1', port, path: p, method, headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers } }, (res) => { let text = ''; res.on('data', (d) => { text += d; }); res.on('end', () => { let json = null; try { json = JSON.parse(text); } catch { /* página */ } resolve({ status: res.statusCode, text, json }); }); }); r.on('error', reject); r.end(body ? JSON.stringify(body) : undefined); });
+  const pairWith = (code) => ask('/api/pair', { method: 'POST', body: { code, name: 'Meu celular' } }); let token = '';
+
+  await ta('sem conectar pelo código, nada responde; o código vale uma vez e vence', async () => {
+    await server.start();
+    for (const p of ['/api/events', '/api/invoke']) eq((await ask(p, { method: p.endsWith('invoke') ? 'POST' : 'GET', body: p.endsWith('invoke') ? { channel: 'projects:list' } : undefined })).status, 401, p);
+    eq((await pairWith('')).status, 403); eq((await pairWith('x'.repeat(22))).status, 403);
+    const old = server.startPairing(); old.until = Date.now() - 1; eq((await pairWith(old.code)).status, 403, 'vencido');
+    const { code } = server.startPairing(); const r = await pairWith(code); eq(r.status, 200); token = r.json.token; ok(token.length >= 40); eq((await pairWith(code)).status, 403, 'usado');
+    ok(!fs.readFileSync(path.join(dir, 'celular.json'), 'utf8').includes(token), 'o segredo do celular não fica no PC');
+  });
+  await ta('celular conectado faz o que pode e recebe os eventos ao vivo', async () => {
+    const headers = { Authorization: `Bearer ${token}` }; const call = async (channel, payload) => (await ask('/api/invoke', { method: 'POST', headers, body: { channel, payload } })).json;
+    eq(await call('projects:list'), { result: [{ id: 1 }] }); eq((await call('settings:all')).result['update.repoToken'], ''); ok((await call('claude:pickExecutable')).error.includes('computador')); ok((await call('toString')).error);
+    eq((await call('phone:me')).result.name, 'Meu celular');
+    const got = await new Promise((resolve, reject) => { const r = http.get({ host: '127.0.0.1', port, path: '/api/events', headers }, (res) => { let text = ''; res.on('data', (d) => { text += d; if (text.includes('conectado') && !text.includes('"topic"')) server.broadcast('run', { type: 'start' }); if (text.includes('"topic"')) { r.destroy(); resolve(text); } }); }); r.on('error', (e) => e.code !== 'ECONNRESET' && reject(e)); });
+    ok(got.includes('data: {"topic":"run","payload":{"type":"start"}}'), got);
+    server.drop(store.data.devices[0].id); store.removeDevice(store.data.devices[0].id); eq((await ask('/api/invoke', { method: 'POST', headers, body: { channel: 'projects:list' } })).status, 401, 'desconectado perde o acesso na hora');
+  });
+  await ta('outro site, nome desconhecido e internet aberta são recusados', async () => {
+    eq((await ask('/', { headers: { Host: 'invasor.com' } })).status, 403); eq((await ask('/api/ping', { headers: { Origin: 'https://invasor.com' } })).status, 403); eq((await ask('/', { headers: { 'Tailscale-Funnel-Request': '?1' } })).status, 403);
+    eq((await ask('/', { headers: { Host: 'exemplo.tail000000.ts.net' } })).status, 200); eq((await ask('/api/ping', { headers: { Host: 'exemplo.tail000000.ts.net', Origin: 'https://exemplo.tail000000.ts.net' } })).status, 200);
+    for (const p of ['/..%2f..%2fmain%2fmain.js', '/../../package.json', '/js/island.js', '/css/../../../package.json']) eq((await ask(p)).status, 404, p);
+    const sw = await ask('/sw.js'); ok(sw.text.startsWith('const BUILD = "') && sw.text.includes('"/js/app.js"'));
+  });
+  await ta('troca de turno só com a chave local', async () => {
+    eq((await ask('/local/takeover', { method: 'POST' })).status, 404); eq((await ask('/local/takeover', { method: 'POST', headers: { 'X-Claudio-Local': 'errada-aqui' } })).status, 404);
+    shift.announce(dir, { port: 1, secret: 'x' }); eq(await shift.takeOver(dir), [], 'sobra de uma queda de energia não trava a abertura'); ok(!fs.existsSync(path.join(dir, 'turno.json')));
+    server.stop(); ok(!server.running);
+  });
+}
+
 db.close();
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`\n${pass} ok, ${fail} falha(s)`);
