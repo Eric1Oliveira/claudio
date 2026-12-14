@@ -10,6 +10,12 @@ const DEFAULTS = {
   'ui.theme': 'grafite',
   'ui.reduceMotion': false,
   'ui.sidebarCollapsed': false,
+  'ui.focusMode': false,
+  'ui.navMore': false,
+  'ui.onboarded': false,
+  'island.enabled': true,
+  'island.hover': true,
+  'island.position': null,
   'claude.path': '',
   'claude.blockPaidApi': true,
   'claude.responseLanguage': 'pt-BR',
@@ -39,6 +45,7 @@ const DEFAULTS = {
   'economy.allowSubagents': false,
   'economy.freshWhenCold': true,
   'economy.freshColdTokens': 40000,
+  'economy.previousProfile': {},
   'alerts.runTokens': 400000,
   'alerts.dailyCost': 5,
   'notify.kinds': {
@@ -49,12 +56,21 @@ const DEFAULTS = {
     agendamento: { app: true, os: true },
     atualizacao: { app: true, os: false },
     conexao: { app: true, os: true },
+    robo: { app: true, os: true },
   },
   'mascot.enabled': true,
   'mascot.size': 'm',
   'mascot.position': 'sidebar',
   'mascot.muted': false,
   'mascot.behaviors': { andar: true, ferramentas: true, descansar: true, aleatorio: true, reagir: true },
+  'mascot.name': 'CLAUDIO',
+  'mascot.festive': true, // se veste e decora conforme as datas do Brasil
+  'mascot.island': true, // aparece na ilha
+  'mascot.sounds': false,
+  'mascot.birthday': '', // DD-MM
+  'mascot.skin': 'latao',
+  'mascot.wear': { hat: '', face: '', neck: '', back: '' },
+  'pet.state': {},
   'backup.auto': true,
   'backup.keep': 10,
   'backup.lastAt': null,
@@ -69,7 +85,7 @@ const DEFAULTS = {
 };
 
 // Chaves que a interface pode alterar diretamente (as demais são internas).
-const EDITABLE = new Set(Object.keys(DEFAULTS).filter((k) => !['backup.lastAt', 'claude.lastVersion', 'usage.calibration', 'update.lastRoute'].includes(k)));
+const EDITABLE = new Set(Object.keys(DEFAULTS).filter((k) => !['backup.lastAt', 'claude.lastVersion', 'usage.calibration', 'update.lastRoute', 'economy.previousProfile', 'island.position', 'pet.state'].includes(k)));
 
 class Settings {
   constructor(db) {

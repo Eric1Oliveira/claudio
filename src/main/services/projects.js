@@ -78,8 +78,11 @@ class Projects {
     return this.db.all(`SELECT p.*,
       (SELECT COUNT(*) FROM memories m WHERE m.project_id = p.id AND m.status != 'arquivada') AS memory_count,
       (SELECT COUNT(*) FROM conversations c WHERE c.project_id = p.id) AS conversation_count,
-      (SELECT MAX(started_at) FROM runs r WHERE r.project_id = p.id) AS last_run_at
-      FROM projects p ORDER BY COALESCE(p.last_opened_at, p.created_at) DESC`).map(this.hydrate);
+      (SELECT MAX(started_at) FROM runs r WHERE r.project_id = p.id) AS last_run_at,
+      c.id AS last_conversation_id, c.title AS last_conversation_title, c.updated_at AS last_conversation_at,
+      (SELECT status FROM runs r WHERE r.conversation_id = c.id ORDER BY r.id DESC LIMIT 1) AS last_conversation_status
+      FROM projects p LEFT JOIN conversations c ON c.id = (SELECT id FROM conversations WHERE project_id = p.id AND archived = 0 AND kind != 'agendada' ORDER BY updated_at DESC, id DESC LIMIT 1)
+      ORDER BY COALESCE(p.last_opened_at, p.created_at) DESC`).map(this.hydrate);
   }
 
   hydrate(p) {
@@ -92,7 +95,9 @@ class Projects {
   active() {
     const id = this.settings.get('app.activeProjectId');
     const p = id ? this.get(id) : null;
-    return p || null;
+    if (p) return p;
+    const recent = this.db.get('SELECT id FROM projects ORDER BY COALESCE(last_opened_at, created_at) DESC LIMIT 1');
+    return recent ? this.get(recent.id) : null;
   }
 
   setActive(id) {
@@ -182,6 +187,22 @@ class Projects {
     try { stack = detectStack(p.path); } catch { /* pasta sem acesso */ }
     this.db.run('UPDATE projects SET structure = ?, stack = ?, structure_at = ? WHERE id = ?', structure, stack, nowIso(), id);
     return this.get(id);
+  }
+
+  // Modo econômico: liga o perfil "Econômico" no projeto e, ao desligar, devolve o perfil que estava antes.
+  ecoProfileId() { return (this.db.get("SELECT id FROM profiles WHERE builtin = 1 AND name = 'Econômico'") || {}).id || null; }
+
+  toggleEconomy(id) {
+    const p = this.get(id); const eco = this.ecoProfileId();
+    if (!p) throw new Error('Projeto não encontrado');
+    if (!eco) throw new Error('O perfil Econômico foi removido. Crie outro em Skills › Perfis.');
+    const previous = { ...this.settings.get('economy.previousProfile') };
+    const on = p.profile_id !== eco;
+    if (on) previous[id] = p.profile_id || null;
+    const back = previous[id] && this.db.get('SELECT id FROM profiles WHERE id = ?', previous[id]) ? previous[id] : null;
+    if (!on) delete previous[id];
+    this.settings.set('economy.previousProfile', previous);
+    return this.update(id, { profile_id: on ? eco : back });
   }
 
   // Diretórios que o Claude pode tocar neste projeto (principal + extras + globais).

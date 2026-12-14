@@ -7,11 +7,16 @@
   <title>CLAUDIO</title>
   <link rel="stylesheet" href="css/app.css">
   <link rel="stylesheet" href="css/views.css">
-  <link rel="stylesheet" href="css/mascot.css">
+  <link rel="stylesheet" href="css/chat.css">
+  <link rel="stylesheet" href="css/pet.css">
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
     <defs>
+      <symbol id="i-home" viewBox="0 0 24 24"><path d="M4.5 11L12 4.5l7.5 6.5"/><path d="M6.5 9.5V19h11V9.5M10 19v-5h4v5"/></symbol>
+      <symbol id="i-focus" viewBox="0 0 24 24"><path d="M4.5 9V5.5a1 1 0 0 1 1-1H9M15 4.5h3.5a1 1 0 0 1 1 1V9M19.5 15v3.5a1 1 0 0 1-1 1H15M9 19.5H5.5a1 1 0 0 1-1-1V15"/><circle cx="12" cy="12" r="2"/></symbol>
+      <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M9.8 9.8a2.3 2.3 0 1 1 3.4 2c-.8.4-1.2.9-1.2 1.7M12 16.2v.2"/></symbol>
+      <symbol id="i-island" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="6" rx="3"/><path d="M4 19.5h16"/></symbol>
       <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4 16a8 8 0 1 1 16 0"/><path d="M12 16l4-5"/><path d="M4 16h2M18 16h2M12 8V6"/></symbol>
       <symbol id="i-chat" viewBox="0 0 24 24"><path d="M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-8l-4 3v-3H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z"/><path d="M8 9.5h8M8 12.5h5"/></symbol>
       <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h4l2 2h8a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/></symbol>
@@ -46,6 +51,12 @@
       <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="M10 7l5 5-5 5"/></symbol>
       <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5.5" y="10.5" width="13" height="9" rx="1.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></symbol>
       <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.5l7 3v5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9v-5z"/><path d="M9 12l2 2 4-4"/></symbol>
+      <symbol id="i-bot" viewBox="0 0 24 24"><rect x="4.500" y="8" width="15" height="11" rx="4"/><path d="M12 8V4.500M9.500 12.500v2M14.500 12.500v2M2.500 12v3M21.500 12v3"/></symbol>
+      <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 19.500C7 16 4 13 4 9.500A4 4 0 0 1 12 8a4 4 0 0 1 8 1.500c0 3.500-3 6.500-8 10z"/></symbol>
+      <symbol id="i-cup" viewBox="0 0 24 24"><path d="M5.500 9.500h11V15a4 4 0 0 1-4 4h-3a4 4 0 0 1-4-4z"/><path d="M16.500 11H18a2.200 2.200 0 0 1 0 4.500h-1.500M9 6.500V4.500M13 6.500V4.500"/></symbol>
+      <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 17V6l10-2v11"/><circle cx="6.500" cy="17" r="2.500"/><circle cx="16.500" cy="15" r="2.500"/></symbol>
+      <symbol id="i-ball" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8.500l3.300 2.400-1.300 3.900h-4l-1.300-3.900zM12 4v4.500M19.500 10l-4.200.9M16.500 18.500L14 14.800M7.500 18.500l2.500-3.700M4.500 10l4.200.9"/></symbol>
+      <symbol id="i-hand" viewBox="0 0 24 24"><path d="M8 12V6.500a1.400 1.400 0 0 1 2.800 0V11M10.800 10.500V5a1.400 1.400 0 0 1 2.800 0v5.500M13.600 11V6.500a1.400 1.400 0 0 1 2.800 0V14c0 4-2 6-5 6s-4.500-1.500-6-4.500L4 12.800a1.400 1.400 0 0 1 2.400-1.300L8 13.500"/></symbol>
       <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3.5L6 13h5l-1 7.5L17 11h-5z"/></symbol>
       <symbol id="i-history" viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3"/><path d="M4.5 4.5v3.5H8M12 8.5V12l2.5 1.5"/></symbol>
       <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="10" height="11" rx="1.5"/><path d="M15.5 8.5V5.5a1 1 0 0 0-1-1h-8a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h2"/></symbol>
@@ -65,12 +76,15 @@
         <span class="brand-name">CLAUDIO</span>
       </div>
       <button class="project-switch" id="projectSwitch" type="button" aria-haspopup="menu">
-        <span class="ps-label">Projeto</span>
+        <svg class="i"><use href="#i-folder"/></svg>
         <span class="ps-name" id="projectName">Nenhum projeto</span>
         <svg class="i"><use href="#i-chevron-down"/></svg>
       </button>
+      <button class="tb-search" id="searchBtn" type="button" title="Trocar de projeto ou abrir uma conversa"><svg class="i"><use href="#i-search"/></svg><span>Buscar conversa ou projeto</span><kbd>Ctrl K</kbd></button>
       <div class="titlebar-drag"></div>
       <div class="titlebar-run" id="titlebarRun" hidden></div>
+      <button class="tb-btn" id="focusBtn" type="button" title="Modo foco: só a conversa (Ctrl+Shift+F)"><svg class="i"><use href="#i-focus"/></svg><span>Foco</span></button>
+      <button class="tb-btn" id="helpBtn" type="button" title="Atalhos (F1)" aria-label="Atalhos"><svg class="i"><use href="#i-help"/></svg></button>
     </header>
 
     <nav class="sidebar" id="sidebar" aria-label="Navegação">

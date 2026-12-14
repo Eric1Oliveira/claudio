@@ -30,7 +30,10 @@ const { Scheduler } = require('./services/scheduler');
 const { Backup } = require('./services/backup');
 const { LocalActions } = require('./services/local');
 const { Updater } = require('./services/updater');
+const { Island } = require('./island');
+const { Pet } = require('./services/pet');
 const { createHandlers } = require('./ipc');
+const { friendlyError } = require('./util');
 
 const RENDERER = path.join(__dirname, '..', 'renderer');
 const ICON = path.join(RENDERER, 'assets', 'icon.png');
@@ -66,6 +69,7 @@ function createWindow(hidden) {
   });
   win.loadURL('app://claudio/index.html');
   win.once('ready-to-show', () => { if (!hidden) win.show(); });
+  for (const ev of ['focus', 'blur', 'hide', 'show']) win.on(ev, () => { if (svc) svc.island.push(); });
   win.on('close', (e) => {
     if (quitting || shotsArg) return;
     if (svc.settings.get('general.closeToTray')) {
@@ -74,7 +78,7 @@ function createWindow(hidden) {
         svc.settings.set('general.trayHintShown', true);
         showOsNotification({ title: 'O CLAUDIO continua na bandeja', body: 'Assim os agendamentos seguem funcionando. Para sair de vez, use "Sair" no ícone da bandeja.' });
       }
-    }
+    } else { quitting = true; app.quit(); }
   });
 }
 
@@ -90,15 +94,21 @@ function createTray() {
   const img = nativeImage.createFromPath(ICON).resize({ width: 16, height: 16 });
   tray = new Tray(img);
   tray.setToolTip('CLAUDIO');
+  tray.on('click', () => showWindow());
+  updateTray();
+}
+
+function updateTray() {
+  if (!tray) return;
   const menu = Menu.buildFromTemplate([
     { label: 'Abrir o CLAUDIO', click: () => showWindow() },
     { label: 'Nova conversa', click: () => showWindow({ view: 'chat', newConversation: true }) },
     { label: 'Agendador', click: () => showWindow({ view: 'agendador' }) },
+    { label: 'Mostrar a ilha no topo da tela', type: 'checkbox', checked: !!svc.settings.get('island.enabled'), click: (item) => svc.setSetting('island.enabled', item.checked) },
     { type: 'separator' },
     { label: 'Sair', click: () => { quitting = true; app.quit(); } },
   ]);
   tray.setContextMenu(menu);
-  tray.on('click', () => showWindow());
 }
 
 function applyLoginItem() {
@@ -138,17 +148,29 @@ async function boot() {
   const backup = new Backup(db, settings, backupsDir);
   const local = new LocalActions({ shell });
   const updater = new Updater({ app, settings });
-  svc = { db, settings, cli, projects, brain, skills, economy, usage, notify, runner, scheduler, backup, local, updater };
+  const pet = new Pet({ db, settings, notify, usage });
+  const island = new Island({ db, settings, projects, runner, usage, pet, isFront: () => !!win && !win.isDestroyed() && win.isVisible() && win.isFocused() });
+  svc = { db, settings, cli, projects, brain, skills, economy, usage, notify, runner, scheduler, backup, local, updater, pet, island };
+  pet.onEvent = (ev) => { send('pet', ev); island.send('pet', ev); island.push(); };
+  runner.on('finished', (r) => pet.onRun(r));
+  runner.recoverInterrupted();
+  if (!settings.get('ui.onboarded') && projects.list().length) settings.set('ui.onboarded', true); // quem já usa não vê as boas-vindas
 
   skills.seed();
   try { skills.scan(projects.list()); } catch { /* pasta de skills ausente */ }
-  runner.on('event', (ev) => send('run', ev));
+  runner.on('event', (ev) => {
+    send('run', ev);
+    if (ev.type === 'done' && ['success', 'error'].includes(ev.status)) island.flash({ ok: ev.status === 'success', title: ev.conversation ? ev.conversation.title : '' });
+    if (ev.type !== 'delta' && ev.type !== 'text') island.push();
+  });
   updater.on('state', (st) => send('update', st));
   updater.on('available', (info) => notify.add('atualizacao', { title: 'Atualização disponível', body: `A versão ${info.version} do CLAUDIO está pronta para baixar. Abra Configurações › Atualizações.`, level: 'info', onceKey: `upd-${info.version}` }));
   updater.on('downloaded', (info) => notify.add('atualizacao', { title: 'Atualização pronta para instalar', body: `Reinicie o CLAUDIO para aplicar a versão ${info.version}. Ele reabre onde você parou.`, level: 'info', onceKey: `updd-${info.version}` }));
 
   const actions = {
+    showWindow,
     onSettingChanged(key, value) {
+      if (key === 'island.enabled') { island.apply(); updateTray(); send('settings', settings.all()); }
       if (key === 'general.startWithWindows' || key === 'general.startHidden') applyLoginItem();
       if (key === 'ui.theme' && win) { try { win.setTitleBarOverlay({ ...(THEME_BAR[value] || THEME_BAR.grafite), height: 40 }); win.setBackgroundColor(value === 'claro' ? '#f3f1ec' : '#111315'); } catch { /* sem overlay */ } }
       if (key === 'claude.path') cli.check();
@@ -166,7 +188,7 @@ async function boot() {
     async restoreBackup(name) {
       const src = backup.resolve(name);
       await backup.now('antes-de-restaurar');
-      runner.cancelAll(); scheduler.stop();
+      runner.cancelAll(); scheduler.stop(); pet.stop();
       const file = db.file;
       db.close();
       for (const ext of ['-wal', '-shm']) { try { fs.unlinkSync(file + ext); } catch { /* ausente */ } }
@@ -178,27 +200,35 @@ async function boot() {
     installUpdate() { quitting = true; runner.cancelAll(); scheduler.stop(); return updater.install(); },
   };
 
+  svc.setSetting = (key, value) => { settings.set(key, value); actions.onSettingChanged(key, value); };
   const handlers = createHandlers({ app, ...svc, dialogs, shell, actions });
   ipcMain.handle('claudio:invoke', async (event, channel, payload) => {
     const url = event.senderFrame && event.senderFrame.url;
     if (!url || !url.startsWith('app://claudio/')) throw new Error('Origem não autorizada');
+    const fromIsland = url.startsWith('app://claudio/island.html');
     const fn = Object.prototype.hasOwnProperty.call(handlers, channel) ? handlers[channel] : null;
     if (!fn) throw new Error(`Canal desconhecido: ${channel}`);
-    try { return await fn(payload || {}); }
-    catch (e) { throw new Error(e && e.message ? e.message : String(e)); }
+    try {
+      const r = await fn(payload || {});
+      // Uma janela mexeu no projeto: a outra acompanha.
+      if (fromIsland && channel.startsWith('projects:')) send('projects', { activeProjectId: (projects.active() || {}).id || null });
+      if (/^(projects|conv|settings):/.test(channel)) island.push();
+      return r;
+    } catch (e) { throw new Error(friendlyError(e)); }
   });
 
   if (recovered) notify.add('erro', { title: 'Banco de dados recuperado', body: `O arquivo estava danificado e foi restaurado do backup ${recovered}. O arquivo original foi guardado ao lado, com o sufixo "corrompido".`, level: 'warn' });
 
   createWindow(startHiddenArg && settings.get('general.startHidden'));
-  if (!shotsArg) createTray();
+  if (!shotsArg) { createTray(); island.apply(); }
   applyLoginItem();
 
   cli.check().then((info) => actions.afterCliCheck(info)).catch(() => {});
   scheduler.start();
+  pet.start();
   setTimeout(() => { usage.scan().then(() => send('run', { type: 'usage-updated' })).catch(() => {}); }, 4000);
   setInterval(() => { usage.scan().then(() => send('run', { type: 'usage-updated' })).catch(() => {}); }, 10 * 60 * 1000);
-  const refreshAccount = () => usage.refreshAccount().then(() => send('run', { type: 'usage-updated' })).catch(() => {});
+  const refreshAccount = () => usage.refreshAccount().then(() => { send('run', { type: 'usage-updated' }); island.push(); }).catch(() => {});
   setTimeout(refreshAccount, 2500);
   setInterval(refreshAccount, 5 * 60 * 1000);
   setTimeout(() => backup.auto().catch(() => {}), 15000);
@@ -237,6 +267,6 @@ app.on('web-contents-created', (_e, contents) => {
 });
 
 app.on('second-instance', () => showWindow());
-app.on('before-quit', () => { quitting = true; if (svc) { svc.runner.cancelAll(); svc.scheduler.stop(); } });
+app.on('before-quit', () => { quitting = true; if (svc) { svc.island.close(); svc.pet.stop(); svc.runner.cancelAll(); svc.scheduler.stop(); } });
 app.on('will-quit', () => { if (svc) svc.db.close(); });
 app.on('window-all-closed', () => { if (quitting || shotsArg) app.quit(); });

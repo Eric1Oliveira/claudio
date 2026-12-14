@@ -1,103 +1,80 @@
-import { h, icon, btn, fmt, mount, src, empty, eyebrow } from '../ui.js';
+// Início: voltar ao que estava fazendo em um clique, ou começar algo novo no projeto aberto.
+import { h, icon, btn, fmt, mount, empty } from '../ui.js';
 import { state, call, go, on, activeProject } from '../store.js';
-import { windowPanel, modelLabel } from '../widgets.js';
-import { addProject } from '../app.js';
+import { windowSummary, gauge, convStatus } from '../widgets.js';
+import { addProject, setActive } from '../app.js';
 
-export default async function overview(root) {
-  const head = h('header', { class: 'view-head' });
+export default async function home(root) {
   const body = h('div', { class: 'view-body' });
-  root.append(head, body);
+  root.append(body);
   const offs = [];
 
-  async function render() {
-    const p = activeProject();
-    mount(head,
-      h('div', h('h1', { class: 'view-title' }, 'Visão geral'), h('p', { class: 'view-sub' }, p ? `${p.name} · ${p.path}` : 'Nenhum projeto ativo')),
-      h('div', { class: 'view-actions' },
-        p ? btn('Abrir pasta', { icon: 'folder', onClick: () => call('local:action', { projectId: p.id, action: 'open-folder' }) }) : null,
-        p ? btn('VS Code', { icon: 'code', onClick: () => call('local:action', { projectId: p.id, action: 'open-vscode' }) }) : null,
-        btn('Nova conversa', { kind: 'primary', icon: 'plus', onClick: () => go('chat', { novo: '1' }) })));
+  // O campo vive fora do desenho da tela: atualizar os painéis não apaga o que está sendo escrito.
+  const ta = h('textarea', { class: 'composer-input', rows: 1, 'aria-label': 'Novo pedido' });
+  const ask = h('div', { class: 'composer home-ask' }, h('div', { class: 'composer-box' }, ta, btn('Enviar', { kind: 'primary', icon: 'send', onClick: start })));
+  ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = Math.min(180, ta.scrollHeight) + 'px'; });
+  ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); start(); } });
+  function start() { const text = ta.value.trim(); if (!text) { ta.focus(); return; } state.pendingPrompt = text; go('chat', { novo: '1' }); }
 
-    if (!state.projects.length) {
-      mount(body, h('div', { class: 'ov-first' },
-        h('div', { class: 'eyebrow plain' }, 'Primeiro passo'),
-        h('h2', { class: 'ov-first-title' }, 'Cadastre a pasta de um projeto'),
-        h('p', { class: 'view-sub' }, 'O CLAUDIO trabalha sempre dentro da pasta do projeto ativo. Ele lê a estrutura localmente, sem gastar tokens, e entrega ao Claude só o necessário para cada pedido.'),
-        h('div', { class: 'row', style: { marginTop: '18px' } }, btn('Adicionar projeto', { kind: 'primary', icon: 'plus', onClick: addProject }), btn('Ver configurações do Claude Code', { kind: 'ghost', onClick: () => go('config', { s: 'claude' }) }))));
-      return;
-    }
+  const running = () => new Set(state.activeRuns.map((r) => r.conversationId));
+  const open = (id) => go('chat', { c: id });
 
-    const [ov, eco, convs, scheds, notifs, stats] = await Promise.all([
-      call('usage:overview', { days: 7 }), call('economy:summary', { days: 30 }),
-      p ? call('conv:list', { projectId: p.id }) : [], call('schedules:list'), call('notif:list'), p ? call('projects:stats', { projectId: p.id }) : null,
-    ]);
-    const c = ov.compare;
-    const s = eco.summary;
+  function problem() {
     const cli = state.cli;
+    if (!cli || (cli.found && cli.auth && cli.auth.loggedIn)) return null;
+    return h('div', { class: 'card err' }, icon('alert'), h('div', { class: 'grow' }, h('b', cli.found ? 'O Claude está sem login' : 'O Claude não foi encontrado neste computador'),
+      h('p', cli.found ? 'Abra o Terminal, digite "claude" e entre na sua conta.' : 'Instale o Claude Code para o CLAUDIO funcionar.'), h('div', { class: 'row-wrap' }, btn('Resolver', { kind: 'primary', onClick: () => go('config', { s: 'claude' }) }))));
+  }
 
-    const today = h('section', { class: 'panel ov-today' },
-      h('div', { class: 'panel-head' }, h('h2', { class: 'panel-title' }, 'Hoje'), src('observado')),
-      h('div', { class: 'readout' }, h('span', { class: 'readout-num' }, fmt.tokens(c.today.tokens)), h('span', { class: 'readout-unit' }, 'tokens')),
-      h('dl', { class: 'kv' },
-        h('dt', 'Ontem'), h('dd', { class: 'num' }, `${fmt.tokens(c.yesterday.tokens)} `, h('span', { class: 'muted' }, `(${fmt.delta(c.today.tokens, c.yesterday.tokens)})`)),
-        h('dt', 'Chamadas ao modelo'), h('dd', { class: 'num' }, fmt.int(c.today.calls)),
-        h('dt', 'Equivalente em API'), h('dd', { class: 'num' }, fmt.usd(c.today.cost), ' ', src('estimado'))),
-      h('p', { class: 'hint' }, 'Inclui todo uso do Claude Code neste PC (terminal, VS Code e CLAUDIO). O equivalente em API é só referência: a assinatura não cobra por token.'));
+  const ACTION = { running: 'Acompanhar', waiting_answer: 'Responder agora', waiting_permission: 'Ver pedido', error: 'Ver o que houve', cancelled: 'Retomar' };
+  function resumeBlock(last) {
+    if (!last) return null;
+    const live = running().has(last.id); const label = ACTION[live ? 'running' : last.last_status] || 'Continuar esta conversa';
+    return h('button', { class: ['home-last', !live && last.last_status === 'waiting_answer' && 'asking'], onclick: () => open(last.id) },
+      h('span', { class: 'grow' }, h('small', 'Última conversa'), h('b', { class: 'ellipsis' }, last.title), h('span', { class: 'row' }, h('span', { class: 'muted small' }, fmt.rel(last.updated_at)), convStatus(last, { running: live }))),
+      h('span', { class: 'btn btn-primary' }, icon('play'), label));
+  }
 
-    const economy = h('section', { class: 'panel ov-eco', role: 'button', tabIndex: 0, onclick: () => go('economia') },
-      h('div', { class: 'panel-head' }, h('h2', { class: 'panel-title' }, 'Economia · 30 dias'), src('estimado')),
-      s.enough
-        ? [h('div', { class: 'readout' }, h('span', { class: 'readout-num' }, fmt.pct(s.percent, 1)), h('span', { class: 'readout-unit' }, 'estimado')),
-          h('dl', { class: 'kv' }, h('dt', 'Evitado'), h('dd', { class: 'num' }, fmt.usd(s.savedCost)),
-            h('dt', 'Maior desperdício'), h('dd', s.waste[0] ? `${s.waste[0].label} (${s.waste[0].n}×)` : 'nenhum detectado'))]
-        : [h('div', { class: 'readout' }, h('span', { class: 'readout-num muted' }, '—')), h('p', { class: 'hint' }, 'Ainda sem dados suficientes. A economia aparece depois das primeiras tarefas feitas pelo CLAUDIO, sempre com a base declarada.')]);
+  function projectCard(p) {
+    const active = p.id === state.activeProjectId; const id = p.last_conversation_id;
+    return h('div', { class: ['home-project', active && 'active'] },
+      h('button', { class: 'hp-main', title: active ? 'Projeto aberto' : 'Abrir este projeto', onclick: () => (active ? go('projetos', { p: p.id }) : setActive(p.id)) },
+        h('span', { class: 'row' }, icon('folder'), h('b', { class: 'grow ellipsis' }, p.name), active ? h('span', { class: 'badge brass' }, 'aberto') : !p.exists ? h('span', { class: 'badge err' }, 'pasta sumiu') : null),
+        h('span', { class: 'hp-last ellipsis' }, id ? p.last_conversation_title : 'Nenhuma conversa ainda'),
+        h('span', { class: 'row muted small' }, id ? fmt.rel(p.last_conversation_at) : p.stack || '', id ? convStatus(p, { running: running().has(id), quiet: true }) : null)),
+      id ? h('button', { class: 'hp-go', title: `Continuar: ${p.last_conversation_title}`, onclick: () => open(id) }, 'Continuar', icon('chevron-right', 'i-sm'))
+        : h('button', { class: 'hp-go', onclick: async () => { if (!active) await setActive(p.id); go('chat', { novo: '1' }); } }, 'Começar', icon('chevron-right', 'i-sm')));
+  }
 
-    const recent = h('section', { class: 'panel ov-recent' },
-      h('div', { class: 'panel-head' }, h('h2', { class: 'panel-title' }, 'Conversas recentes'), h('span', { class: 'sp' }), btn('Ver todas', { kind: 'ghost', size: 'sm', onClick: () => go('chat') })),
-      convs.length ? h('div', { class: 'ov-list' }, convs.slice(0, 6).map((cv) => h('button', { class: 'ov-row', onclick: () => go('chat', { c: cv.id }) },
-        icon(cv.kind === 'agendada' ? 'clock' : 'chat'), h('span', { class: 'grow ellipsis' }, cv.title),
-        cv.last_status === 'waiting_permission' ? h('span', { class: 'badge warn' }, 'aguardando') : cv.last_status === 'error' ? h('span', { class: 'badge err' }, 'erro') : null,
-        h('span', { class: 'muted small num' }, fmt.rel(cv.updated_at)))))
-        : empty({ title: 'Nenhuma conversa neste projeto', text: 'Comece pelo Chat. O modelo é escolhido automaticamente para gastar o mínimo.', action: btn('Abrir o Chat', { kind: 'primary', onClick: () => go('chat', { novo: '1' }) }) }));
+  let turn = 0;
+  async function render() {
+    const p = activeProject(); const mine = ++turn;
+    if (!p) { mount(body, empty({ center: true, title: 'Escolha a pasta de um projeto', text: 'O Claude trabalha sempre dentro da pasta de um projeto seu.', action: btn('Escolher pasta', { kind: 'primary', icon: 'folder', onClick: addProject }) })); return; }
+    const [convs, eco, scheds] = await Promise.all([call('conv:list', { projectId: p.id }), call('economy:summary', { days: 30 }), call('schedules:list')]);
+    if (mine !== turn) return;
+    const chats = convs.filter((c) => c.kind !== 'agendada'); const w = windowSummary(state.window); const s = eco.summary;
+    ta.placeholder = `O que você quer fazer em ${p.name}?`;
+    const typing = document.activeElement === ta;
+    const next = scheds.find((x) => x.enabled && x.next_run_at); const saved = s.enough && s.percent >= 0.01;
 
-    const proj = h('section', { class: 'panel ov-project' },
-      h('div', { class: 'panel-head' }, h('h2', { class: 'panel-title' }, 'Projeto ativo'), h('span', { class: 'sp' }), btn('Editar', { kind: 'ghost', size: 'sm', icon: 'pencil', onClick: () => go('projetos', { p: p.id }) })),
-      h('dl', { class: 'kv' },
-        h('dt', 'Tecnologias'), h('dd', p.stack || 'não detectadas'),
-        h('dt', 'Memória'), h('dd', `${p.memory_count} nota(s) no cérebro`),
-        h('dt', 'Diretórios'), h('dd', `principal${p.extra_dirs.length ? ` + ${p.extra_dirs.length} autorizado(s)` : ' apenas'}`),
-        h('dt', 'Tarefas'), h('dd', { class: stats && stats.runs ? 'num' : null }, stats && stats.runs ? `${stats.runs} · ${fmt.tokens(stats.tokens)} tokens` : 'nenhuma ainda'),
-        h('dt', 'Estrutura lida'), h('dd', p.structure_at ? fmt.rel(p.structure_at) : '—')));
-
-    const lastInit = cli && cli.found;
-    const claude = h('section', { class: 'panel ov-claude' },
-      h('div', { class: 'panel-head' }, h('h2', { class: 'panel-title' }, 'Claude Code'), h('span', { class: 'sp' }), btn('Configurar', { kind: 'ghost', size: 'sm', onClick: () => go('config', { s: 'claude' }) })),
-      !cli ? h('p', { class: 'hint' }, 'Verificando…')
-        : !cli.found ? h('div', { class: 'note warn' }, icon('alert'), h('div', cli.error || 'Não encontrado.'))
-          : h('dl', { class: 'kv' },
-            h('dt', 'Versão'), h('dd', { class: 'num' }, cli.version || '—'),
-            h('dt', 'Login'), h('dd', cli.auth && cli.auth.loggedIn ? `${cli.auth.method === 'claude.ai' ? 'Conta Claude' : cli.auth.method} · plano ${cli.auth.plan || '—'}` : h('span', { class: 'badge err' }, 'sem login')),
-            h('dt', 'Cobrança'), h('dd', state.settings['claude.blockPaidApi'] ? [icon('shield', 'i-sm'), ' só a assinatura (API paga bloqueada)'] : h('span', { class: 'badge warn' }, 'bloqueio de API desligado')),
-            h('dt', 'Mais usado (7 d)'), h('dd', lastInit && ov.byModel[0] ? modelLabel(ov.byModel[0].model) : '—')));
-
-    const upcoming = scheds.filter((x) => x.enabled && x.next_run_at).slice(0, 4);
-    const sched = h('section', { class: 'panel ov-sched' },
-      h('div', { class: 'panel-head' }, h('h2', { class: 'panel-title' }, 'Próximos agendamentos'), h('span', { class: 'sp' }), btn('Agendador', { kind: 'ghost', size: 'sm', onClick: () => go('agendador') })),
-      upcoming.length ? h('div', { class: 'ov-list' }, upcoming.map((x) => h('div', { class: 'ov-row static' }, icon('clock'), h('span', { class: 'grow ellipsis' }, x.name), h('span', { class: 'muted small num' }, fmt.dt(x.next_run_at)))))
-        : h('p', { class: 'hint' }, 'Nada agendado.'));
-
-    const notes = h('section', { class: 'panel ov-notif' },
-      h('div', { class: 'panel-head' }, h('h2', { class: 'panel-title' }, 'Avisos'), h('span', { class: 'sp' }), btn('Todos', { kind: 'ghost', size: 'sm', onClick: () => go('notificacoes') })),
-      notifs.length ? h('div', { class: 'ov-list' }, notifs.slice(0, 5).map((n) => h('div', { class: ['ov-row static', !n.read && 'unread'] },
-        h('span', { class: `dot ${n.level === 'error' ? 'err' : n.level === 'warn' ? 'warn' : n.level === 'success' ? 'ok' : ''}` }), h('span', { class: 'grow ellipsis' }, n.title), h('span', { class: 'muted small num' }, fmt.rel(n.created_at)))))
-        : h('p', { class: 'hint' }, 'Sem avisos.'));
-
-    mount(body, h('div', { class: 'ov-grid' },
-      h('section', { class: 'panel ov-window', role: 'button', tabIndex: 0, onclick: () => go('consumo') }, h('div', { class: 'panel-head' }, h('h2', { class: 'panel-title' }, 'Uso da assinatura')), windowPanel(state.window)),
-      today, economy, recent, proj, claude, sched, notes));
+    mount(body, h('div', { class: 'home' }, problem(),
+      h('section', { class: 'home-hero' }, h('div', { class: 'home-hello' }, h('h1', p.name), h('span', { class: 'sp' }),
+        btn('Abrir pasta', { kind: 'ghost', size: 'sm', icon: 'folder', onClick: () => call('local:action', { projectId: p.id, action: 'open-folder' }) }), btn('VS Code', { kind: 'ghost', size: 'sm', icon: 'code', onClick: () => call('local:action', { projectId: p.id, action: 'open-vscode' }) })),
+      ask, resumeBlock(chats[0])),
+      chats.length > 1 ? h('section', h('div', { class: 'home-head' }, h('h2', 'Outras conversas'), h('span', { class: 'sp' }), btn('Ver todas', { kind: 'ghost', size: 'sm', onClick: () => go('projetos', { p: p.id }) })),
+        h('div', { class: 'home-convs' }, chats.slice(1, 6).map((c) => h('button', { class: 'ov-row', onclick: () => open(c.id) }, icon('chat'), h('span', { class: 'grow ellipsis' }, c.title), convStatus(c, { running: running().has(c.id), quiet: true }), h('span', { class: 'muted small nowrap' }, fmt.rel(c.updated_at)))))) : null,
+      h('section', h('div', { class: 'home-head' }, h('h2', 'Projetos'), h('span', { class: 'sp' }), btn('Adicionar', { kind: 'ghost', size: 'sm', icon: 'plus', onClick: addProject })),
+        h('div', { class: 'home-projects' }, state.projects.slice(0, 6).map(projectCard)),
+        state.projects.length > 6 ? h('button', { class: 'linkish quiet', onclick: () => go('projetos') }, `Ver os ${state.projects.length} projetos`) : null),
+      h('section', { class: 'home-facts' },
+        h('button', { class: 'fact', onclick: () => go('consumo') }, h('span', 'Limite da assinatura (5 h)'), h('b', w.pct != null ? fmt.pct(w.pct) : w.status || 'Sem leitura'), gauge(w.pct, w.level), h('small', [w.resetsAt ? `Volta às ${fmt.time(w.resetsAt)}` : '', w.week ? `Semana: ${fmt.pct(w.week.pct)}` : ''].filter(Boolean).join(' · ') || 'Aparece depois da primeira tarefa')),
+        h('button', { class: 'fact', onclick: () => go('economia') }, h('span', 'Economia em 30 dias'), h('b', saved ? fmt.pct(s.percent) : 'Medindo…'), h('small', saved ? `Estimativa: ${fmt.usd(s.savedCost)} a menos em uso equivalente` : 'Aparece depois das primeiras tarefas')),
+        next ? h('button', { class: 'fact', onclick: () => go('agendador') }, h('span', 'Próximo agendamento'), h('b', { class: 'ellipsis' }, next.name), h('small', fmt.dt(next.next_run_at))) : null)));
+    if (typing) ta.focus();
   }
 
   await render();
-  offs.push(on('active-project', render), on('usage', () => render()), on('cli', render));
-  return { cleanup: () => offs.forEach((f) => f()) };
+  ta.focus();
+  offs.push(on('active-project', render), on('usage', render), on('cli', render), on('projects', render));
+  return { cleanup: () => { turn++; offs.forEach((f) => f()); } };
 }

@@ -28,7 +28,7 @@ export function gauge(pct, level, { big = false } = {}) {
   return h('div', { class: ['gauge', big && 'big', unknown && 'unknown'], role: 'meter', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': unknown ? null : String(Math.round(pct * 100)), 'aria-label': 'Uso da janela' }, fill);
 }
 
-// Bloco completo do medidor (Visão geral e Consumo).
+// Bloco completo do medidor (Consumo).
 export function windowPanel(win) {
   const s = windowSummary(win);
   const rows = [];
@@ -66,9 +66,22 @@ export const PHASE = {
   subagente: { label: 'Subagente', tone: 'brass' },
   planejando: { label: 'Organizando etapas', tone: 'brass' },
   ferramenta: { label: 'Usando ferramenta', tone: 'brass' },
+  perguntando: { label: 'Preparando perguntas', tone: 'brass' },
   finalizando: { label: 'Finalizando', tone: 'ok' },
   aguardando: { label: 'Aguardando autorização', tone: 'warn' },
 };
+
+// Situação de uma conversa, com as mesmas palavras em todas as telas.
+export const CONV_STATUS = {
+  running: { label: 'Trabalhando', cls: 'brass' }, waiting_answer: { label: 'Quer sua resposta', cls: 'solid' }, waiting_permission: { label: 'Pede autorização', cls: 'warn' },
+  error: { label: 'Parou com erro', cls: 'err' }, cancelled: { label: 'Pausada', cls: '' }, success: { label: 'Concluída', cls: 'ok' },
+};
+export function convStatus(conv, { running = false, quiet = false } = {}) {
+  const key = running ? 'running' : (conv.last_status || conv.last_conversation_status);
+  const s = CONV_STATUS[key];
+  if (!s || (quiet && key === 'success')) return null;
+  return h('span', { class: `badge ${s.cls}` }, key === 'running' ? h('span', { class: 'dot live' }) : null, s.label);
+}
 
 export function modelLabel(id) {
   if (!id) return '—';

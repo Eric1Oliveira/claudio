@@ -6,15 +6,19 @@ const { MODELS, EFFORTS, localSuggestions } = require('./services/router');
 const { TOOL_PROFILES, PERMISSION_MODES } = require('./claude/runner');
 const { KINDS } = require('./services/notify');
 const { safeJson } = require('./util');
+const { gitSummary } = require('./services/local');
 
 const id = (v) => { const n = Number(v); if (!Number.isInteger(n) || n <= 0) throw new Error('Identificador inválido'); return n; };
 const str = (v, max = 20000) => { if (v == null) return ''; if (typeof v !== 'string') throw new Error('Texto inválido'); return v.slice(0, max); };
 const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
 
 function createHandlers(ctx) {
-  const { app, db, settings, cli, projects, brain, skills, runner, usage, economy, scheduler, notify, backup, local, updater, dialogs, shell, actions } = ctx;
+  const { app, db, settings, cli, projects, brain, skills, runner, usage, economy, scheduler, notify, backup, local, updater, pet, island, dialogs, shell, actions } = ctx;
 
   const requireProject = (pid) => { const p = projects.get(id(pid)); if (!p) throw new Error('Projeto não encontrado'); return p; };
+
+  const CONV_FIELDS = `c.*, (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id AND m.role IN ('user','assistant')) msgs,
+      (SELECT status FROM runs r WHERE r.conversation_id = c.id ORDER BY r.id DESC LIMIT 1) last_status`;
 
   return {
     'app:bootstrap': () => ({
@@ -26,6 +30,7 @@ function createHandlers(ctx) {
       activeRuns: runner.activeList(),
       window: usage.window(),
       todayTokens: usage.todayTokens(),
+      ecoProfileId: projects.ecoProfileId(),
       lists: { models: MODELS, efforts: EFFORTS, tools: TOOL_PROFILES, permissions: PERMISSION_MODES, notifyKinds: KINDS, categories: brain.categories() },
       update: updater.snapshot(),
       version: { app: app.getVersion(), electron: process.versions.electron, node: process.versions.node, chrome: process.versions.chrome,
@@ -86,13 +91,14 @@ function createHandlers(ctx) {
       return dir ? projects.addExtraDir(id(projectId), dir) : null;
     },
     'projects:removeDir': ({ projectId, dir }) => projects.removeExtraDir(id(projectId), str(dir, 1000)),
+    'projects:toggleEconomy': ({ projectId }) => projects.toggleEconomy(id(projectId)),
     'projects:refresh': ({ projectId }) => projects.refreshStructure(id(projectId)),
     'projects:removeTool': ({ projectId, rule }) => { const p = requireProject(projectId); return projects.update(p.id, { allowed_tools: p.allowed_tools.filter((r) => r !== rule) }); },
     'projects:addTool': ({ projectId, rule }) => { const p = requireProject(projectId); const r = str(rule, 400).trim(); if (!r) throw new Error('Regra vazia'); return projects.update(p.id, { allowed_tools: [...new Set([...p.allowed_tools, r])] }); },
     'projects:stats': ({ projectId }) => {
       const pid = id(projectId);
       return db.get(`SELECT COUNT(*) runs, COALESCE(SUM(cost_usd),0) cost, COALESCE(SUM(input_tokens + output_tokens + cache_create_tokens + cache_read_tokens),0) tokens,
-        SUM(status = 'success') ok, SUM(status = 'error') errors, MAX(started_at) last FROM runs WHERE project_id = ?`, pid);
+        SUM(status IN ('success', 'waiting_answer')) ok, SUM(status = 'error') errors, MAX(started_at) last FROM runs WHERE project_id = ?`, pid);
     },
     'local:action': async ({ projectId, conversationId, action }) => {
       const p = requireProject(projectId);
@@ -136,9 +142,10 @@ function createHandlers(ctx) {
     },
 
     // Conversas
-    'conv:list': ({ projectId, archived }) => db.all(`SELECT c.*, (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id AND m.role IN ('user','assistant')) msgs,
-      (SELECT status FROM runs r WHERE r.conversation_id = c.id ORDER BY r.id DESC LIMIT 1) last_status
+    'conv:list': ({ projectId, archived }) => db.all(`SELECT ${CONV_FIELDS}
       FROM conversations c WHERE c.project_id = ? AND c.archived = ? ORDER BY c.updated_at DESC LIMIT 300`, id(projectId), archived ? 1 : 0),
+    'conv:recent': ({ limit }) => db.all(`SELECT ${CONV_FIELDS}, p.name project_name FROM conversations c JOIN projects p ON p.id = c.project_id
+      WHERE c.archived = 0 AND c.kind != 'agendada' ORDER BY c.updated_at DESC LIMIT ?`, Math.min(100, Math.max(1, Number(limit) || 30))),
     'conv:get': ({ conversationId }) => runner.conversation(id(conversationId)),
     'conv:messages': ({ conversationId }) => db.all('SELECT * FROM messages WHERE conversation_id = ? ORDER BY id', id(conversationId)).map((m) => ({ ...m, meta: safeJson(m.meta, {}) })),
     'conv:rename': ({ conversationId, title }) => { db.run('UPDATE conversations SET title = ? WHERE id = ?', str(title, 120).trim() || 'Conversa', id(conversationId)); return runner.conversation(id(conversationId)); },
@@ -156,10 +163,31 @@ function createHandlers(ctx) {
         local: settings.get('economy.localShortcuts') ? localSuggestions(prompt || '') : [] };
     },
     'run:start': ({ projectId, conversationId, prompt, options, fresh }) => runner.start({ projectId: id(projectId), conversationId: conversationId ? id(conversationId) : null, prompt: str(prompt, 100000), options: obj(options), fresh: !!fresh }),
+    'run:answer': ({ conversationId, answers, note, options }) => runner.answer(id(conversationId), { answers: Array.isArray(answers) ? answers.slice(0, 8).map((a) => (a == null ? null : str(a, 2000))) : [], note: str(note, 20000), options: obj(options) }),
+    'run:resume': ({ conversationId }) => runner.resume(id(conversationId)),
+    'run:snapshot': ({ conversationId }) => runner.snapshot(id(conversationId)),
     'run:cancel': ({ runId }) => runner.cancel(id(runId)),
     'run:authorize': ({ conversationId, rules, always }) => runner.authorize(id(conversationId), { rules: Array.isArray(rules) ? rules : [], always: !!always }),
     'run:active': () => runner.activeList(),
     'run:get': ({ runId }) => db.get('SELECT * FROM runs WHERE id = ?', id(runId)),
+
+    // Robô: nível, foco e lembretes
+    'pet:state': () => pet.state(),
+    'pet:hello': () => pet.hello(),
+    'pet:act': ({ kind, score }) => pet.act(str(kind, 20), { score: Number(score) }),
+    'pet:focus': ({ minutes }) => (minutes ? pet.focusStart(minutes) : pet.focusStop()),
+    'pet:remind': ({ text, at }) => pet.remind(str(text, 200), str(at, 40)),
+    'pet:forget': ({ id: rid }) => pet.forget(id(rid)),
+    'pet:report': () => pet.report(),
+
+    // Ilha (janela flutuante). Navegar, mover e esconder passam pelo processo principal.
+    'island:state': () => island.state(),
+    'island:open': ({ view, conversationId, newConversation, params }) => { actions.showWindow(view ? { view: str(view, 40), conversationId: conversationId ? id(conversationId) : null, newConversation: !!newConversation, params: obj(params) } : null); return true; },
+    'island:interactive': ({ on }) => { island.setInteractive(!!on); return true; },
+    'island:drag': ({ phase, dx, dy }) => { island.drag(str(phase, 10), Number(dx) || 0, Number(dy) || 0); return true; },
+    'island:center': () => { island.center(); return true; },
+    'island:hide': () => { settings.set('island.enabled', false); actions.onSettingChanged('island.enabled', false); return true; },
+    'island:git': async () => { const p = projects.active(); if (!p) throw new Error('Nenhum projeto ativo.'); return gitSummary(await local.git(p.path, 'status')); },
 
     // Skills
     'skills:list': () => ({ skills: skills.list(), lastInit: skills.lastInit(), listingTokens: skills.listingTokens() }),
@@ -176,7 +204,7 @@ function createHandlers(ctx) {
     'models:info': () => ({
       models: MODELS, efforts: EFFORTS,
       status: db.all('SELECT * FROM model_status'),
-      stats: db.all(`SELECT model_used, COUNT(*) runs, SUM(status = 'success') ok, SUM(status = 'error') errors, AVG(cost_usd) avg_cost, AVG(duration_ms) avg_ms,
+      stats: db.all(`SELECT model_used, COUNT(*) runs, SUM(status IN ('success', 'waiting_answer')) ok, SUM(status = 'error') errors, AVG(cost_usd) avg_cost, AVG(duration_ms) avg_ms,
         AVG(output_tokens) avg_out FROM runs WHERE model_used IS NOT NULL GROUP BY model_used ORDER BY runs DESC`),
       recent: db.all(`SELECT r.id, r.prompt, r.level, r.model_requested, r.model_used, r.effort, r.route_reason, r.route_source, r.status, r.started_at, p.name project
         FROM runs r LEFT JOIN projects p ON p.id = r.project_id ORDER BY r.id DESC LIMIT 25`),

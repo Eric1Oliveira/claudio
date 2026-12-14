@@ -1,10 +1,11 @@
 import { h, icon, btn, fmt, mount, field, input, textarea, select, confirmDialog, toast, empty, eyebrow, modal } from '../ui.js';
 import { state, call, go, on, refreshProjects } from '../store.js';
 import { addProject, setActive } from '../app.js';
-import { EFFORT_LABEL } from '../widgets.js';
+import { EFFORT_LABEL, convStatus } from '../widgets.js';
 
 export default async function projects(root, params) {
   let selected = params.p ? Number(params.p) : state.activeProjectId;
+  let tab = params.aba === 'ajustes' ? 'ajustes' : 'conversas';
   const head = h('header', { class: 'view-head' });
   const listEl = h('div', { class: 'pj-list' });
   const detailEl = h('div', { class: 'pj-detail' });
@@ -13,20 +14,42 @@ export default async function projects(root, params) {
   const offs = [];
   let profiles = [];
 
-  mount(head, h('div', h('h1', { class: 'view-title' }, 'Projetos'), h('p', { class: 'view-sub' }, 'Cada projeto tem pasta principal, diretórios autorizados, permissões, padrões de modelo e cérebro próprios. O Claude nunca sai dessas pastas sem você autorizar.')),
+  mount(head, h('div', h('h1', { class: 'view-title' }, 'Projetos'), h('p', { class: 'view-sub' }, 'Volte a qualquer conversa ou comece outra. O cérebro do projeto vale para todas.')),
     h('div', { class: 'view-actions' }, btn('Adicionar projeto', { kind: 'primary', icon: 'plus', onClick: async () => { const p = await addProject(); if (p) { selected = p.id; render(); } } })));
 
   function renderList() {
     mount(listEl, state.projects.length ? state.projects.map((p) => h('button', { class: 'pj-item', 'aria-selected': String(p.id === selected), onclick: () => { selected = p.id; history.replaceState(null, '', `#/projetos?p=${p.id}`); render(); } },
-      h('div', { class: 'row' }, h('b', { class: 'grow ellipsis' }, p.name), p.id === state.activeProjectId ? h('span', { class: 'badge brass' }, 'ativo') : null, !p.exists ? h('span', { class: 'badge err' }, 'pasta sumiu') : null),
-      h('div', { class: 'pj-path mono ellipsis', title: p.path }, p.path),
-      h('div', { class: 'muted small ellipsis' }, [p.stack || 'tecnologias não detectadas', `${p.memory_count} nota(s)`, `${p.conversation_count} conversa(s)`].join(' · '))))
+      h('div', { class: 'row' }, h('b', { class: 'grow ellipsis' }, p.name), p.id === state.activeProjectId ? h('span', { class: 'badge brass' }, 'aberto') : null, !p.exists ? h('span', { class: 'badge err' }, 'pasta sumiu') : null),
+      h('div', { class: 'muted small ellipsis', title: p.path }, p.last_conversation_at ? `${fmt.rel(p.last_conversation_at)} · ${p.last_conversation_title}` : 'Nenhuma conversa ainda')))
       : h('div', { style: { padding: '16px' } }, empty({ title: 'Nenhum projeto', text: 'Adicione a pasta principal de um projeto para começar.', action: btn('Adicionar projeto', { kind: 'primary', icon: 'plus', onClick: addProject }) })));
+  }
+
+  const newIn = async (p) => { if (p.id !== state.activeProjectId) await setActive(p.id); go('chat', { novo: '1' }); };
+  function top(p) {
+    return [h('div', { class: 'pj-top' }, h('div', { class: 'grow' }, h('h2', { class: 'pj-name' }, p.name), h('div', { class: 'mono small muted selectable' }, p.path)),
+      p.id !== state.activeProjectId ? btn('Abrir este projeto', { icon: 'check', onClick: async () => { await setActive(p.id); } }) : h('span', { class: 'badge brass' }, 'Projeto aberto'),
+      btn('Nova conversa', { kind: 'primary', icon: 'plus', onClick: () => newIn(p) })),
+    !p.exists ? h('div', { class: 'note warn' }, icon('alert'), h('div', { class: 'grow' }, 'A pasta deste projeto não foi encontrada. Ela pode ter mudado de lugar.'), btn('Escolher a pasta de novo', { size: 'sm', onClick: async () => { const r = await call('projects:changePath', { projectId: p.id }); if (r) { await refreshProjects(); render(); } } })) : null,
+    h('div', { class: 'tabs', role: 'tablist' }, [['conversas', 'Conversas'], ['ajustes', 'Ajustes']].map(([id, label]) => h('button', { class: 'tab', role: 'tab', 'aria-selected': String(tab === id), onclick: () => { tab = id; render(); } }, label)))];
+  }
+
+  async function renderConversations(p) {
+    const convs = await call('conv:list', { projectId: p.id });
+    if (p.id !== selected || tab !== 'conversas') return;
+    const active = new Set(state.activeRuns.map((r) => r.conversationId));
+    mount(detailEl, h('div', { class: 'pj-detail-inner' }, top(p),
+      convs.length ? h('div', { class: 'pj-convs' }, convs.map((c, i) => h('button', { class: ['pj-conv', i === 0 && 'first'], onclick: () => go('chat', { c: c.id }) },
+        icon(c.kind === 'agendada' ? 'clock' : 'chat'),
+        h('span', { class: 'grow' }, h('b', { class: 'ellipsis' }, c.title), h('span', { class: 'row muted small' }, fmt.dt(c.updated_at), ` · ${fmt.n(c.msgs, 'mensagem', 'mensagens')}`)),
+        convStatus(c, { running: active.has(c.id) }),
+        h('span', { class: ['btn', i === 0 && 'btn-primary', i > 0 && 'btn-sm'], title: 'Continuar esta conversa' }, icon('play'), i === 0 ? 'Continuar esta conversa' : 'Continuar'))))
+        : empty({ title: 'Nenhuma conversa ainda', text: 'Peça a primeira coisa ao Claude neste projeto.', action: btn('Nova conversa', { kind: 'primary', icon: 'plus', onClick: () => newIn(p) }) })));
   }
 
   async function renderDetail() {
     const p = state.projects.find((x) => x.id === selected);
     if (!p) { mount(detailEl, state.projects.length ? h('p', { class: 'muted', style: { padding: '28px' } }, 'Escolha um projeto na lista.') : null); return; }
+    if (tab === 'conversas') { await renderConversations(p); return; }
     const stats = await call('projects:stats', { projectId: p.id });
     const draft = { name: p.name, description: p.description, notes: p.notes };
     const save = async () => {
@@ -46,12 +69,7 @@ export default async function projects(root, params) {
 
     const toolIn = input('', { placeholder: 'ex.: Bash(npm test)  ou  Edit' });
 
-    mount(detailEl, h('div', { class: 'pj-detail-inner' },
-      h('div', { class: 'pj-top' },
-        h('div', { class: 'grow' }, h('h2', { class: 'pj-name' }, p.name), h('div', { class: 'mono small muted selectable' }, p.path)),
-        p.id !== state.activeProjectId ? btn('Definir como ativo', { kind: 'primary', icon: 'check', onClick: async () => { await setActive(p.id); render(); } }) : h('span', { class: 'badge brass' }, 'Projeto ativo'),
-        btn('Conversar', { icon: 'chat', onClick: async () => { if (p.id !== state.activeProjectId) await setActive(p.id); go('chat', { novo: '1' }); } })),
-      !p.exists ? h('div', { class: 'note warn' }, icon('alert'), h('div', 'A pasta principal não foi encontrada. Troque o caminho para voltar a usar este projeto.')) : null,
+    mount(detailEl, h('div', { class: 'pj-detail-inner' }, top(p),
 
       h('section', { class: 'section' }, eyebrow('Informações'),
         h('div', { class: 'stack' },
@@ -60,15 +78,15 @@ export default async function projects(root, params) {
           field('Anotações do projeto', textarea(p.notes, { rows: 4, onInput: (v) => { draft.notes = v; } }), 'Só para você: não são enviadas ao Claude. Para contexto, use o Cérebro.'),
           h('div', btn('Salvar alterações', { kind: 'primary', onClick: save })))),
 
-      h('section', { class: 'section' }, eyebrow('Diretórios'),
+      h('section', { class: 'section' }, eyebrow('Pastas'),
         h('div', { class: 'pj-dir' }, icon('folder'), h('div', { class: 'grow' }, h('b', 'Principal'), h('div', { class: 'mono small selectable' }, p.path)),
           btn('Explorer', { size: 'sm', icon: 'external', onClick: () => call('local:action', { projectId: p.id, action: 'open-folder' }) }),
           btn('VS Code', { size: 'sm', icon: 'code', onClick: () => call('local:action', { projectId: p.id, action: 'open-vscode' }) }),
           btn('Trocar pasta', { size: 'sm', onClick: async () => { const r = await call('projects:changePath', { projectId: p.id }); if (r) { await refreshProjects(); render(); } } })),
         p.extra_dirs.map((d) => h('div', { class: 'pj-dir' }, icon('lock'), h('div', { class: 'grow' }, h('b', 'Autorizado'), h('div', { class: 'mono small' }, d)),
           btn('Remover', { size: 'sm', kind: 'ghost', onClick: async () => { await call('projects:removeDir', { projectId: p.id, dir: d }); await refreshProjects(); render(); } }))),
-        h('div', { class: 'row', style: { marginTop: '10px' } }, btn('Autorizar outro diretório', { size: 'sm', icon: 'plus', onClick: async () => { const r = await call('projects:addDir', { projectId: p.id }); if (r) { await refreshProjects(); render(); } } }),
-          h('span', { class: 'hint' }, 'Diretórios fora da pasta principal só entram com autorização explícita, um a um.'))),
+        h('div', { class: 'row', style: { marginTop: '10px' } }, btn('Autorizar outra pasta', { size: 'sm', icon: 'plus', onClick: async () => { const r = await call('projects:addDir', { projectId: p.id }); if (r) { await refreshProjects(); render(); } } }),
+          h('span', { class: 'hint' }, 'O Claude só entra em outras pastas se você autorizar, uma a uma.'))),
 
       h('section', { class: 'section' }, eyebrow('Padrões das tarefas'),
         h('div', { class: 'grid-2' },
@@ -131,6 +149,8 @@ export default async function projects(root, params) {
   await refreshProjects();
   if (!state.projects.some((p) => p.id === selected)) selected = state.activeProjectId;
   await render();
-  offs.push(on('active-project', () => render()));
-  return { cleanup: () => offs.forEach((f) => f()), update: (prm) => { if (prm.p) { selected = Number(prm.p); render(); } } };
+  offs.push(on('active-project', (id) => { selected = id; render(); }));
+  // Enquanto a pessoa edita os ajustes, nada é redesenhado por baixo dela.
+  offs.push(on('run', (ev) => { if (tab === 'conversas' && (ev.type === 'start' || ev.type === 'done')) render(); }));
+  return { cleanup: () => offs.forEach((f) => f()), update: (prm) => { if (prm.p) { selected = Number(prm.p); tab = prm.aba === 'ajustes' ? 'ajustes' : 'conversas'; render(); } } };
 }

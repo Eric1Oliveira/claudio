@@ -12,6 +12,34 @@ Aplicativo desktop para Windows que controla o **Claude Code instalado na máqui
 
 Rode `dist\CLAUDIO-Setup-<versão>.exe`. Depois disso, as versões novas chegam por Configurações › Atualizações. O instalador cria atalhos na Área de Trabalho e no Menu Iniciar. Os dados ficam em `%APPDATA%\CLAUDIO` (banco `claudio.db` e pasta `backups`). Desinstalar não apaga esses dados.
 
+## Como usar
+
+1. **Primeira vez**: três passos na tela. Conectar o Claude, escolher a pasta do projeto e fazer o primeiro pedido.
+2. **Perguntas**: se o pedido deixa algo importante em aberto, o Claude pergunta antes de construir (até 4 de uma vez, com a opção recomendada marcada). Clique ou use as teclas 1 a 9. Depois da última resposta ele continua sozinho.
+3. **Continuar**: em Início e em Projetos, cada conversa mostra título, data e situação (Quer sua resposta, Pausada, Parou com erro…). "Continuar esta conversa" retoma a mesma sessão. "Nova conversa" começa do zero, mas com a memória do projeto.
+4. **Ilha**: barrinha sempre visível no topo da tela, mesmo com o CLAUDIO na bandeja. Mostra o projeto, o que está rodando e o limite da assinatura. Passe o mouse para abrir os atalhos: continuar, nova conversa, git, trocar projeto, pausar e modo econômico. Arraste para mudar de lugar; solte perto do centro e ela volta. Liga e desliga em Configurações › Ilha no topo.
+5. **Robô**: clique nele para fazer carinho, dar café, brincar, marcar um foco de 25 minutos ou criar um lembrete. Mais detalhes abaixo.
+
+| Atalho | Faz |
+|---|---|
+| Ctrl + K | Trocar de projeto ou abrir uma conversa |
+| Ctrl + N | Nova conversa |
+| Ctrl + L | Ir para o campo de mensagem |
+| Esc | Pausar o Claude |
+| 1 a 9 | Responder uma pergunta |
+| Ctrl + Shift + F | Modo foco (só a conversa) |
+| F1 | Todos os atalhos |
+
+## O robô
+
+Mora na barra lateral, tem uma página própria (Mais › Robô) e aparece na ilha. Tudo roda no PC, sem IA e sem gastar tokens.
+
+- **Datas do Brasil**: 28 datas com roupa, varal de enfeites, cenário e falas (Natal desde 1º de dezembro, Ano Novo, Carnaval, Páscoa, festas juninas, Dia das Mães e dos Pais, os dez feriados nacionais, Dia do Saci, seu aniversário…). As datas móveis e as estações são calculadas pelo relógio do PC, então valem para qualquer ano. Em dias como Finados ele só informa, sem festa.
+- **Acompanha o trabalho**: pose diferente para ler, pesquisar, editar e executar; comemora quando termina, avisa quando o Claude pergunta ou para com erro. A bateria no peito é o que resta do limite de 5 h.
+- **Foco e lembretes**: continuam com o app na bandeja. Se o PC estava suspenso na hora, o lembrete chega atrasado, mas chega.
+- **Cresce com o uso**: tarefas concluídas, focos e cuidados dão experiência, que libera roupas e cores. Carinho e jogos têm teto diário.
+- **Na ilha**: usa a roupa do dia e, quando você está em outro programa, desce num balanço para dar recados. Dá para desligar em Configurações › Robô, junto com as datas, as falas e os sons (que vêm desligados).
+
 ## Desenvolver
 
 ```bash
@@ -27,7 +55,10 @@ npm run dist           # gera em %LOCALAPPDATA%\claudio-build e copia o instalad
 
 ## Como funciona a integração
 
-Cada pedido abre o Claude Code em modo não interativo (`claude -p --output-format stream-json`), na pasta do projeto ativo. O CLAUDIO lê o stream e mostra as fases: pensando, lendo, editando, executando, aguardando autorização e finalizando. Continuar uma conversa usa `--resume` com a mesma sessão.
+Cada pedido abre o Claude Code em modo não interativo (`claude -p --output-format stream-json`), na pasta do projeto ativo. O CLAUDIO lê o stream e mostra as fases: pensando, lendo, editando, executando, perguntando, aguardando autorização e finalizando. Continuar uma conversa usa `--resume` com a mesma sessão.
+
+- **Perguntas**: o Claude escreve `<claudio-pergunta titulo="…">` com uma opção por linha e encerra a execução. O parser do stream esconde a tag, tolera desvios de formato e vira botões. As respostas voltam pela mesma sessão e no mesmo modelo, com a instrução de construir sem perguntar de novo.
+- **Pausar e retomar**: a sessão fica guardada ao pausar, em erro ou se o app cair no meio; "Continuar" retoma dela. Se o Claude Code já tiver apagado a sessão, o CLAUDIO recomeça com um resumo local, sem perder o pedido.
 
 - **Autônomo** (padrão): o Claude faz tudo sem perguntar. Só o que não tem volta (force push, `git reset --hard`, `git clean -f`, `rm -rf` na raiz) é negado por regra e cai na autorização abaixo.
 - **Autorização**: no modo "Pedir autorização", o que o Claude tentou fazer sem permissão volta em `permission_denials`. O chat mostra cada item. "Permitir e continuar" retoma a mesma sessão com a regra liberada só para aquela tarefa. "Permitir sempre" grava a regra no projeto.
@@ -79,15 +110,20 @@ Roda dentro do app, inclusive minimizado na bandeja (fechar a janela não encerr
 ```
 src/main/            processo principal
   main.js            janela, bandeja, protocolo app://, ciclo de vida
+  island.js          janela da ilha: posição, arrastar, estado enviado à tela
   ipc.js             canais permitidos (validação de entrada)
   db.js              SQLite (node:sqlite), migrações, backup e recuperação
   claude/            cli.js (localizar/ambiente), runner.js (execução), stream.js (parser)
-  services/          projects, brain, skills, router, economy, usage, scheduler, notify, settings, backup, local
+  services/          projects, brain, skills, router, economy, usage, scheduler, notify, settings, backup, local, pet
   workers/           leitura incremental dos transcripts
 src/preload/         ponte segura
 src/renderer/        interface (HTML/CSS/JS puro, módulos ES)
   js/views/          uma tela por arquivo
-  js/mascot.js       robô 2D (SVG + CSS)
+  js/chat/           partes da conversa: perguntas, resposta ao vivo, mensagens prontas
+  js/palette.js      busca rápida (Ctrl + K)
+  island.html, js/island.js, css/island.css   a ilha
+  js/mascot.js       o robô dentro do app: anda, reage, menu, arrastar
+  js/pet/            o que o app e a ilha dividem: desenho (art), corpo (robot), regras (mind) e calendário (dates)
 tests/               testes da lógica + streams reais gravados
 tools/               ícone e teste real com o Claude Code
 ```
@@ -96,5 +132,5 @@ tools/               ícone e teste real com o Claude Code
 
 - O percentual da conta vem de uma consulta que o painel do Claude usa mas que não é documentada; se ela mudar, o CLAUDIO volta a mostrar só estado e reinício até ser ajustado.
 - Agendamentos dependem do CLAUDIO estar aberto ou na bandeja.
-- Janela flutuante independente do mascote: prevista, ainda não implementada.
+- A ilha não aparece sobre jogos em tela cheia exclusiva (o Windows não permite).
 - Instalador sem assinatura digital: o Windows SmartScreen pode pedir confirmação na primeira execução.

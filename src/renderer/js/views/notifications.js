@@ -9,7 +9,7 @@ export default async function notifications(root) {
   const offs = [];
   const kinds = state.lists.notifyKinds;
 
-  mount(head, h('div', h('h1', { class: 'view-title' }, 'Notificações'), h('p', { class: 'view-sub' }, 'Tarefas, erros, limites, consumo, agendamentos, atualizações e conexão. Escolha em Configurações o que aparece aqui e o que vira aviso do Windows.')),
+  mount(head, h('div', h('h1', { class: 'view-title' }, 'Avisos'), h('p', { class: 'view-sub' }, 'O que aconteceu enquanto você fazia outra coisa.')),
     h('div', { class: 'view-actions' },
       btn('Marcar todas como lidas', { icon: 'check', onClick: async () => { state.unread = await call('notif:markRead', {}); render(); } }),
       btn('Limpar', { kind: 'ghost', icon: 'trash', onClick: async () => { if (await confirmDialog({ title: 'Apagar todas as notificações?', message: 'Não dá para desfazer.', confirmLabel: 'Apagar', danger: true })) { await call('notif:clear'); state.unread = 0; render(); } } }),

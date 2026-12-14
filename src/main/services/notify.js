@@ -11,6 +11,7 @@ const KINDS = {
   agendamento: 'Agendamentos',
   atualizacao: 'Atualizações',
   conexao: 'Problemas de conexão',
+  robo: 'Foco e lembretes do robô',
 };
 
 class Notify {

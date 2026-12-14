@@ -1,189 +1,239 @@
-// Mascote: o robô de bancada do CLAUDIO. Animações só em transform/opacity; pausa com a janela oculta.
-import { h } from './ui.js';
-import { state, go } from './store.js';
+// O robô dentro do app: anda pela bancada, reage ao Claude, comemora datas e atende no clique.
+// Pausa com a janela oculta; nunca cobre a conversa.
+import { h, menu, modal, field, input, seg, toast } from './ui.js';
+import { state, go, call, emit } from './store.js';
+import { Robot, garland, scene, burst, beep } from './pet/robot.js';
+import * as mind from './pet/mind.js';
+import { dayKey } from './pet/dates.js';
 
-const NS = 'http://www.w3.org/2000/svg';
 const SIZES = { s: 0.72, m: 0.9, l: 1.15 };
-const IDLE_LINES = ['Tudo calmo por aqui.', 'Contexto enxuto, conta feliz.', 'Me chama no Chat quando precisar.', 'Revisei as ferramentas. Prontas.', 'Cache quente economiza tokens.', 'Bancada organizada.'];
+export const FOCUS_MIN = 25;
+export const clock = (iso) => { const s = Math.max(0, Math.round((Date.parse(iso) - Date.now()) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 
-const SVG = `
-<ellipse class="b-shadow" cx="32" cy="77" rx="15" ry="2.6"/>
-<g class="b-all">
-  <g class="b-leg b-leg-l"><rect class="b-limb" x="22.5" y="59" width="7" height="12" rx="3.5"/><rect class="b-foot" x="20.5" y="68.5" width="11" height="5" rx="2.5"/></g>
-  <g class="b-leg b-leg-r"><rect class="b-limb" x="34.5" y="59" width="7" height="12" rx="3.5"/><rect class="b-foot" x="32.5" y="68.5" width="11" height="5" rx="2.5"/></g>
-  <g class="b-arm b-arm-l"><rect class="b-limb" x="10" y="45" width="6" height="14" rx="3"/></g>
-  <g class="b-arm b-arm-r"><rect class="b-limb" x="48" y="45" width="6" height="14" rx="3"/>
-    <g class="b-wrench"><rect x="49.6" y="56" width="2.8" height="10" rx="1.2"/><path d="M48 66.5a3.4 3.4 0 1 0 6 0l-1.3 1.2h-3.4z"/></g></g>
-  <rect class="b-torso" x="17" y="42.5" width="30" height="19" rx="7"/>
-  <rect class="b-plate" x="22" y="47" width="20" height="10" rx="3"/>
-  <circle class="b-core" cx="32" cy="52" r="2.6"/>
-  <g class="b-head">
-    <line class="b-ant" x1="32" y1="11.5" x2="32" y2="5.5"/>
-    <circle class="b-bulb" cx="32" cy="4.2" r="3"/>
-    <rect class="b-ear" x="4" y="22" width="5" height="11" rx="2"/>
-    <rect class="b-ear" x="55" y="22" width="5" height="11" rx="2"/>
-    <rect class="b-shell" x="8" y="11" width="48" height="32" rx="13"/>
-    <rect class="b-screen" x="13" y="16" width="38" height="22" rx="8"/>
-    <g class="b-eyes"><rect class="b-eye" x="21" y="21.5" width="6" height="11" rx="3"/><rect class="b-eye" x="37" y="21.5" width="6" height="11" rx="3"/></g>
-    <g class="b-happy"><path d="M20.5 29.5q3.5-5 7 0"/><path d="M36.5 29.5q3.5-5 7 0"/></g>
-    <g class="b-brows"><path d="M20 19.6l6.5 2.2"/><path d="M44 19.6l-6.5 2.2"/></g>
-  </g>
-</g>
-<path class="b-sweat" d="M56.5 15c2.4 3.4 2.4 5.6 0 6.6-2.4-1-2.4-3.2 0-6.6z"/>
-<g class="b-zzz"><text x="50" y="12">z</text><text x="56" y="5">z</text></g>
-<g class="b-sparks"><path d="M6 14l1.2 2.8L10 18l-2.8 1.2L6 22l-1.2-2.8L2 18l2.8-1.2z"/><path d="M57 30l1 2.2 2.2 1-2.2 1-1 2.2-1-2.2-2.2-1 2.2-1z"/><path d="M50 2l.8 1.8 1.8.8-1.8.8-.8 1.8-.8-1.8-1.8-.8 1.8-.8z"/></g>
-<g class="b-q"><rect x="44" y="-2" width="18" height="15" rx="5"/><text x="53" y="9.5" text-anchor="middle">?</text></g>`;
+// Cuidar dele rende experiência (com teto por dia) e uma reação.
+export async function care(robot, kind, pose, ms = 3600) {
+  robot.act(pose, ms); robot.speak(mind.careLine(kind === 'lanche' ? pose : kind));
+  if (mind.config(state.settings).sounds) beep(kind === 'carinho' ? 'carinho' : 'feliz');
+  await call('pet:act', { kind }, { quiet: true }).catch(() => {});
+}
+export const snack = () => { const hr = new Date().getHours(); return hr >= 11 && hr < 14 ? ['eat', 'Dar um lanche'] : hr >= 19 || hr < 5 ? ['water', 'Dar água'] : ['coffee', 'Dar um café']; };
+export const danceMove = () => mind.choose([['dance', 0, 3], ['guitar', 0, 2], ['samba', 0, 2]])[0];
+export async function tellReport(robot) { try { robot.speak(mind.reportLine(await call('pet:report')), 7000); robot.act('read', 4200); } catch { /* aviso já exibido */ } }
+
+// Lembrete em duas escolhas: do quê e quando.
+export function askReminder() {
+  let mins = 30;
+  const inp = input('', { placeholder: 'Ex.: ligar para o cliente', attrs: { maxlength: 200 } });
+  const time = input('', { type: 'time', attrs: { 'aria-label': 'Horário' } }); const when = h('div');
+  const paint = () => when.replaceChildren(seg([{ value: 10, label: '10 min' }, { value: 30, label: '30 min' }, { value: 60, label: '1 h' }, { value: 120, label: '2 h' }, { value: 0, label: 'Às…' }], mins, (v) => { mins = v; paint(); if (!v) time.focus(); }),
+    ...(mins ? [] : [h('div', { style: { marginTop: '8px', width: '130px' } }, time)]));
+  paint();
+  const save = async () => {
+    let at = new Date(Date.now() + mins * 60000);
+    if (!mins) { const m = /^(\d{2}):(\d{2})$/.exec(time.value); if (!m) { toast('Escolha o horário.', 'warn'); return false; } at = new Date(); at.setHours(+m[1], +m[2], 0, 0); if (at <= new Date()) at.setDate(at.getDate() + 1); }
+    try { await call('pet:remind', { text: inp.value, at: at.toISOString() }); } catch { return false; }
+    toast(`Combinado. Lembro você às ${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}.`); return true;
+  };
+  const m = modal({ title: 'Novo lembrete', body: h('div', field('Do que devo lembrar?', inp), h('div', { style: { marginTop: '14px' } }, field('Quando?', when))), actions: [{ label: 'Cancelar', kind: 'ghost' }, { label: 'Criar lembrete', kind: 'primary', onClick: save }] });
+  inp.addEventListener('keydown', async (e) => { if (e.key === 'Enter' && await save()) m.close(); });
+}
+
+// Festa na janela inteira, uma vez por data.
+export function party(kind) {
+  const box = h('div', { class: 'party', 'aria-hidden': 'true' }); document.body.append(box);
+  burst(box, kind, { n: 48, size: 16, ms: 4200 }); setTimeout(() => box.remove(), 7500);
+}
+
+// Com a ilha ligada e o app atrás de outra janela, quem toca o som é ela.
+const tune = (t) => { const s = state.settings; if (mind.config(s).sounds && (document.hasFocus() || !s['island.enabled'])) beep(t); };
 
 export class Mascot {
   constructor(bench, settings) {
     this.bench = bench;
-    this.floor = h('div', { class: 'mascot-floor' });
-    document.getElementById('app').append(this.floor);
-    this.root = h('div', { class: 'mascot', role: 'img', 'aria-label': 'Robô CLAUDIO', title: 'CLAUDIO' });
-    const svg = document.createElementNS(NS, 'svg');
-    svg.setAttribute('viewBox', '0 -4 64 84');
-    svg.setAttribute('class', 'bot');
-    svg.innerHTML = SVG; // conteúdo fixo do próprio app, sem dados externos
-    this.inner = h('div', { class: 'mascot-inner' }, svg);
-    this.say = h('div', { class: 'mascot-say', 'aria-live': 'polite' });
-    this.root.append(this.say, this.inner);
-    this.root.addEventListener('click', () => this.onClick());
-    this.x = 40; this.mode = 'idle'; this.sticky = null; this.busy = false; this.timer = null;
-    document.addEventListener('visibilitychange', () => this.setPaused(document.hidden));
+    this.floor = h('div', { class: 'mascot-floor' }); document.getElementById('app').append(this.floor);
+    this.robot = new Robot(); this.root = this.robot.el; this.root.classList.add('mascot');
+    this.root.tabIndex = 0; this.root.setAttribute('role', 'button'); this.root.setAttribute('aria-label', 'Robô CLAUDIO: abrir opções');
+    // Poses passageiras voltam para o estado certo daqui (trabalhando, esperando, foco), não para "parado".
+    this.robot.rest = () => this.rest(); this.robot.afterAct = (ms) => this.schedule(ms + 4000 + Math.random() * 5000);
+    this.x = 40; this.sticky = null; this.busy = false; this.waiting = null; this.pet = null; this.clicks = []; this.stroke = { len: 0, at: 0, last: 0 }; this.lastTalk = Date.now();
+    this.bind();
+    document.addEventListener('visibilitychange', () => { this.robot.pause(document.hidden); if (document.hidden) this.stop(); else { this.newDay(); this.schedule(); } });
     this.configure(settings);
+    // A barra lateral some e volta (boas-vindas, modo foco, janela estreita): o robô acompanha.
+    new ResizeObserver(() => this.relayout()).observe(bench);
+    call('pet:state', null, { quiet: true }).then((s) => { this.setPet(s); setTimeout(() => this.hello(), 1800); }).catch(() => {});
+    setInterval(() => this.newDay(), 60000);
   }
 
+  // ---------- aparência ----------
   configure(s) {
-    this.cfg = {
-      enabled: s['mascot.enabled'] !== false, size: SIZES[s['mascot.size']] || SIZES.m, position: s['mascot.position'] || 'sidebar',
-      muted: !!s['mascot.muted'], b: { andar: true, ferramentas: true, descansar: true, aleatorio: true, reagir: true, ...(s['mascot.behaviors'] || {}) },
-      reduce: !!s['ui.reduceMotion'] || matchMedia('(prefers-reduced-motion: reduce)').matches,
-    };
-    this.root.style.setProperty('--ms', this.cfg.size);
-    this.relayout();
+    this.cfg = mind.config(s);
+    Object.assign(this, { enabled: s['mascot.enabled'] !== false, size: SIZES[s['mascot.size']] || SIZES.m, position: s['mascot.position'] || 'sidebar', reduce: !!s['ui.reduceMotion'] || matchMedia('(prefers-reduced-motion: reduce)').matches });
+    this.root.style.setProperty('--ms', this.size); this.robot.setReduce(this.reduce); this.robot.muted = this.cfg.muted; if (this.cfg.muted) this.robot.hush();
+    this.root.title = this.cfg.name;
+    this.dress(); this.relayout();
   }
+  get level() { return this.pet ? this.pet.level : 1; }
+  get focusing() { return !!(this.pet && this.pet.focus); }
+  dress() {
+    const ev = mind.today(this.cfg); this.event = ev;
+    this.robot.dress(mind.outfit(this.cfg, { event: ev, level: this.level, focus: this.focusing })); this.robot.battery(this.pet ? this.pet.energy : null);
+    const decor = ev && this.enabled && this.position === 'sidebar' ? ev.id : '';
+    if (decor === this.decor) return;
+    this.decor = decor; this.bench.querySelectorAll('.garland, .pet-scene').forEach((x) => x.remove());
+    if (decor) this.bench.prepend(...[scene(ev.scene), garland(ev.garland, 11)].filter(Boolean));
+  }
+  setPet(s) { this.pet = s; this.dress(); emit('pet', s); }
 
+  // ---------- lugar ----------
   stage() {
-    if (!this.cfg.enabled) return null;
-    const pos = this.cfg.position;
-    if (pos === 'sidebar' && this.bench.offsetParent !== null && this.bench.clientWidth > 120) return { el: this.bench, kind: 'sidebar' };
-    return { el: this.floor, kind: pos === 'rodape' ? 'rodape' : 'canto' };
+    if (!this.enabled) return null;
+    // Sem a barra lateral (recolhida, janela estreita ou modo foco) ele some em vez de cobrir a conversa.
+    if (this.position === 'sidebar') return this.bench.offsetParent !== null && this.bench.clientWidth > 120 ? { el: this.bench, kind: 'sidebar' } : null;
+    return { el: this.floor, kind: this.position === 'rodape' ? 'rodape' : 'canto' };
   }
-
   relayout() {
     const st = this.stage();
     this.floor.className = `mascot-floor ${st ? st.kind : ''}`;
     if (!st) { this.root.remove(); this.stop(); return; }
     if (this.root.parentNode !== st.el) st.el.append(this.root);
-    this.kind = st.kind;
-    const max = this.maxX();
-    this.x = this.kind === 'canto' ? max : Math.min(Math.max(8, this.x), max);
-    this.root.style.transition = 'none';
-    this.root.style.left = this.x + 'px';
+    this.kind = st.kind; const max = this.maxX();
+    this.moveTo(this.kind === 'canto' ? max : Math.min(Math.max(8, this.x), max));
     this.schedule();
   }
+  maxX() { const el = this.root.parentNode; return Math.max(8, (el ? el.clientWidth : 200) - 64 * this.size - 8); }
+  moveTo(x, secs = 0) {
+    this.x = x; this.root.style.transition = secs ? `left ${secs}s linear` : 'none'; this.root.style.left = `${x}px`;
+    if (this.kind === 'sidebar') this.root.style.setProperty('--say-x', `${Math.round(8 - x)}px`); // o balão cabe na barra
+  }
 
-  width() { return 64 * this.cfg.size; }
-  maxX() { const el = this.root.parentNode; return Math.max(8, (el ? el.clientWidth : 200) - this.width() - 8); }
-
-  setPaused(p) { this.root.classList.toggle('paused', p); if (p) this.stop(); else this.schedule(); }
+  // ---------- rotina ----------
   stop() { clearTimeout(this.timer); this.timer = null; }
-
-  schedule(delay) {
-    this.stop();
-    if (!this.cfg.enabled || document.hidden) return;
-    this.timer = setTimeout(() => this.tick(), delay ?? 4000 + Math.random() * 6000);
-  }
-
-  setMode(mode, ms) {
-    this.mode = mode;
-    const keepFace = this.root.classList.contains('face-left');
-    this.root.className = `mascot is-${mode}${keepFace ? ' face-left' : ''}${document.hidden ? ' paused' : ''}`;
-    if (ms) { clearTimeout(this.modeTimer); this.modeTimer = setTimeout(() => { if (this.mode === mode) { this.setMode(this.sticky || 'idle'); this.schedule(); } }, ms); }
-  }
+  schedule(delay) { this.stop(); if (this.enabled && !document.hidden) this.timer = setTimeout(() => this.tick(), delay ?? 5000 + Math.random() * 7000); }
+  rest() { this.robot.pose(this.sticky || (this.busy ? 'work' : this.focusing ? 'focus' : 'idle')); }
+  talk(text) { this.lastTalk = Date.now(); this.robot.speak(text); }
 
   tick() {
-    if (this.busy || this.sticky) { this.schedule(); return; }
-    const b = this.cfg.b;
-    const options = [];
-    if (b.andar && this.kind !== 'canto' && !this.cfg.reduce) options.push('walk', 'walk');
-    if (b.ferramentas) options.push('tinker');
-    if (b.descansar) options.push('sit');
-    if (b.aleatorio) options.push('look', 'hop');
-    if (!options.length) { this.schedule(); return; }
-    const pick = options[Math.floor(Math.random() * options.length)];
-    if (pick === 'walk') this.walk();
-    else if (pick === 'tinker') { this.setMode('tinker', 5200); this.schedule(6500); }
-    else if (pick === 'sit') { this.setMode('sit'); this.timer = setTimeout(() => { if (this.mode === 'sit') { this.setMode('sleep', 7000); } this.schedule(9000); }, 6000); }
-    else if (pick === 'look') { this.setMode('look', 2600); this.schedule(3600); }
-    else { this.setMode('hop', 900); this.schedule(2500); }
+    if (this.busy || this.sticky || this.held || this.focusing) { this.robot.blink(); this.schedule(); return; }
+    const a = mind.choose(mind.idleActs(this.cfg, { level: this.level, energy: this.pet && this.pet.energy, canWalk: this.kind !== 'canto', reduce: this.reduce }));
+    if (!a) { this.robot.blink(); this.schedule(); return; }
+    if (a[0] === 'walk') this.walk(); else { this.robot.act(a[0], a[1]); if (this.event && this.event.fx && a[0] === this.event.act) this.robot.fx(this.event.fx, { n: 10 }); }
+    // Fala pouco: no máximo uma vez a cada 15 minutos por conta própria.
+    if (a[0] !== 'sleep' && Date.now() - this.lastTalk > 15 * 60000 && Math.random() < 0.4) this.talk(mind.energyLine(this.pet && this.pet.energy) || mind.smallTalk(this.cfg));
   }
 
   walk(target) {
-    const max = this.maxX();
-    let to = target ?? 8 + Math.random() * (max - 8);
+    const max = this.maxX(); let to = target ?? 8 + Math.random() * (max - 8);
     if (Math.abs(to - this.x) < 24) to = this.x > max / 2 ? 8 : max;
-    const dist = Math.abs(to - this.x);
-    const secs = Math.max(0.8, dist / 38);
-    this.root.classList.toggle('face-left', to < this.x);
-    this.setMode('walk');
-    this.root.style.transition = `left ${secs}s linear`;
-    requestAnimationFrame(() => { this.root.style.left = to + 'px'; });
-    this.x = to;
+    const secs = Math.max(0.8, Math.abs(to - this.x) / 38);
+    this.robot.pose('walk', { left: to < this.x });
+    requestAnimationFrame(() => this.moveTo(to, secs));
     clearTimeout(this.walkTimer);
     this.walkTimer = setTimeout(() => {
-      this.root.style.transition = 'none';
-      if (this.mode === 'walk') this.setMode(this.sticky || 'idle');
+      this.root.style.transition = 'none'; this.root.classList.remove('face-left');
+      if (this.robot.mode === 'walk') this.rest();
       if (this.kind === 'rodape' && this.overControl() && (this.walkTries = (this.walkTries || 0) + 1) < 4) { this.walk(); return; }
-      this.walkTries = 0;
-      this.schedule();
+      this.walkTries = 0; this.schedule();
     }, secs * 1000 + 60);
   }
-
   // No rodapé, o robô não para em cima de botões ou campos.
   overControl() {
-    const r = this.root.getBoundingClientRect();
-    this.root.style.visibility = 'hidden';
-    const under = document.elementsFromPoint(r.left + r.width / 2, r.top + r.height * 0.4);
-    this.root.style.visibility = '';
+    const r = this.root.getBoundingClientRect(); this.root.style.visibility = 'hidden';
+    const under = document.elementsFromPoint(r.left + r.width / 2, r.top + r.height * 0.4); this.root.style.visibility = '';
     return under.some((el) => el.matches && el.matches('button, a, input, textarea, select, [role="button"], .composer, .msg-actions'));
   }
 
+  // ---------- datas ----------
+  async hello() {
+    if (!this.enabled || document.hidden) return; // escondido, quem cumprimenta é a ilha
+    this.day = dayKey(new Date());
+    const r = await call('pet:hello', null, { quiet: true }).catch(() => null); if (!r) return;
+    this.setPet(r.state);
+    if (!r.first || this.busy || this.sticky) return;
+    const ev = this.event; this.talk(mind.greeting(this.cfg, { streak: r.state.streak })); this.robot.act(mind.helloPose(ev), 4200);
+    tune('oi');
+    if (ev && ev.fx && !this.reduce) { if (ev.isDay) party(ev.fx); else this.robot.fx(ev.fx, { n: 12 }); }
+  }
+  // App aberto de um dia para o outro: troca a roupa e cumprimenta.
+  newDay() { if (this.pet && this.day !== dayKey(new Date()) && !document.hidden) { this.dress(); this.hello(); } }
+
+  // ---------- reações ao Claude ----------
   onRun(ev) {
-    if (!this.cfg.enabled || !this.cfg.b.reagir) return;
-    if (ev.type === 'start') { this.sticky = null; this.busy = true; this.setMode('work'); }
-    else if (ev.type === 'phase' && this.busy) {
-      if (ev.phase === 'editando') this.setMode('tinker');
-      else if (ev.phase === 'executando') this.setMode('work');
-      else if (ev.phase === 'lendo' || ev.phase === 'pesquisando') this.setMode('scan');
-      else if (this.mode !== 'work') this.setMode('work');
-    } else if (ev.type === 'done') {
-      const still = state.activeRuns.length > 0;
-      this.busy = still;
-      if (ev.status === 'success') { this.setMode('celebrate', 2600); this.speak('Pronto!'); }
-      else if (ev.status === 'waiting_permission') { this.sticky = 'wait'; this.setMode('wait'); this.speak('Preciso da sua autorização.'); }
-      else if (ev.status === 'error') { this.setMode('worried', 4500); this.speak('Algo deu errado. Veja no Chat.'); }
-      else this.setMode('idle');
-      this.schedule(5000);
+    if (!this.enabled || !this.cfg.b.reagir) return;
+    if (ev.type === 'start') { this.sticky = null; this.waiting = null; this.busy = true; this.robot.pose('work'); this.schedule(); }
+    else if (ev.type === 'phase' && this.busy) { const p = mind.PHASE_POSE[ev.phase] || 'work'; if (this.robot.mode !== p) this.robot.pose(p); }
+    else if (ev.type === 'done') {
+      this.busy = state.activeRuns.length > 0;
+      const seeing = state.openConversation === ev.conversationId; // quem está na conversa já viu: o robô só se mexe
+      const say = (t, sound) => { if (seeing) return; this.robot.speak(t); tune(sound); };
+      if (ev.status === 'success') { this.robot.act('celebrate', 2600); if (this.event && this.event.fx) this.robot.fx(this.event.fx, { n: 12 }); say('Pronto!', 'feliz'); }
+      else if (ev.status === 'waiting_permission' || ev.status === 'waiting_answer') { this.sticky = 'wait'; this.waiting = ev.conversationId; this.rest(); say(ev.status === 'waiting_answer' ? 'Tenho uma pergunta para você.' : 'Preciso da sua autorização.', 'aviso'); }
+      else if (ev.status === 'error') { this.waiting = ev.conversationId; this.robot.act('worried', 4500); say('Algo deu errado. Clique para ver.', 'triste'); }
+      else this.rest();
     }
   }
+  react(kind) { if (this.enabled && this.cfg.b.reagir) this.robot.act(kind, 4000); }
 
-  react(kind) { if (this.cfg.enabled && this.cfg.b.reagir) this.setMode(kind, 4000); }
+  // Nível, foco e lembretes (vêm do processo principal).
+  onPet(ev) {
+    const had = this.focusing; this.setPet(ev.state);
+    if (!this.enabled) return;
+    if (ev.type === 'level') { const got = mind.unlockedAt(ev.level); this.robot.act('celebrate', 3200); this.robot.fx('confete', { n: 16 }); this.talk(`Subi para o nível ${ev.level}!${got.length ? ` Liberou: ${got.join(', ')}.` : ''}`); tune('feliz'); }
+    else if (ev.type === 'focus') { this.rest(); if (this.focusing) this.robot.speak(`Foco de ${ev.state.focus.minutes} minutos. Eu marco o tempo e fico quietinho.`); else if (had) this.robot.speak('Foco encerrado. Tudo bem!'); }
+    else if (ev.type === 'focus-end') { this.robot.act('stretch', 2400); this.talk('Foco concluído! Levanta, estica e bebe uma água.'); tune('feliz'); }
+    else if (ev.type === 'reminder') { this.robot.act('wave', 4000); this.lastTalk = Date.now(); this.robot.speak(`Lembrete: ${ev.text}`, 12000); tune('aviso'); }
+  }
 
-  speak(text) {
-    if (this.cfg.muted || !text) return;
-    this.say.textContent = text;
-    this.say.classList.add('on');
-    clearTimeout(this.sayTimer);
-    this.sayTimer = setTimeout(() => this.say.classList.remove('on'), 2600);
+  // ---------- mouse ----------
+  bind() {
+    const el = this.root; let frame = 0; let down = null;
+    document.addEventListener('pointermove', (e) => { if (!frame && this.enabled && !document.hidden) frame = requestAnimationFrame(() => { frame = 0; this.robot.gaze(e.clientX, e.clientY); }); }, { passive: true });
+    // Esfregar o mouse em cima dele é carinho.
+    el.addEventListener('pointermove', (e) => {
+      if (down) { this.drag(e, down); return; }
+      const now = Date.now(); const s = this.stroke; if (now - s.at > 500) s.len = 0; s.at = now; s.len += Math.abs(e.movementX) + Math.abs(e.movementY);
+      if (s.len > 320 && !this.busy && !this.sticky && now - s.last > 6000) { s.len = 0; s.last = now; care(this.robot, 'carinho', 'love', 3000); }
+    });
+    el.addEventListener('pointerdown', (e) => { if (e.button === 0) { down = { x: e.clientX, y: e.clientY, left: this.x, moved: false, dy: 0 }; el.setPointerCapture(e.pointerId); } });
+    const up = (e) => { const d = down; down = null; if (!d) return; if (d.moved) this.drop(d); else if (e.type === 'pointerup') this.onClick(); };
+    el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+    el.addEventListener('contextmenu', (e) => { e.preventDefault(); this.openMenu(); });
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); this.onClick(); } });
+  }
+  // Dá para pegar o robô no colo e soltar em outro canto.
+  drag(e, d) {
+    const dx = e.clientX - d.x; const dy = e.clientY - d.y;
+    if (!d.moved) {
+      if (Math.hypot(dx, dy) < 6) return;
+      d.moved = true; this.held = true; this.stop(); clearTimeout(this.walkTimer); clearTimeout(this.robot.modeTimer);
+      this.root.classList.remove('face-left'); this.root.style.transition = 'none'; this.robot.hush(); this.robot.pose('held'); this.root.classList.add('held');
+    }
+    d.dy = Math.min(0, dy); this.x = Math.min(Math.max(4, d.left + dx), this.maxX());
+    this.root.style.left = `${this.x}px`; this.root.style.transform = `translateY(${d.dy}px) rotate(${Math.max(-12, Math.min(12, e.movementX * 1.5))}deg)`;
+  }
+  drop(d) {
+    const high = Math.abs(d.dy); this.held = false; this.root.style.transform = '';
+    const land = () => { this.root.classList.remove('held'); this.moveTo(this.x); if (high > 220) { this.robot.act('dizzy', 2600); this.robot.speak('Uau! De novo?'); } else this.robot.act('hop', 1000); };
+    if (this.reduce) { land(); return; }
+    this.root.animate([{ transform: `translateY(${d.dy}px)`, easing: 'cubic-bezier(.5,0,1,.6)' }, { transform: 'translateY(0)', offset: 0.62, easing: 'ease-out' }, { transform: `translateY(${-Math.min(16, high * 0.12)}px)`, offset: 0.8, easing: 'ease-in' }, { transform: 'translateY(0)' }], { duration: Math.min(620, 180 + high * 1.4) }).onfinish = land;
   }
 
   onClick() {
-    if (this.sticky === 'wait') { this.sticky = null; const r = state.activeRuns[0]; go('chat', r ? { c: r.conversationId } : {}); this.setMode('idle'); return; }
-    if (this.busy) { this.speak('Trabalhando nisso…'); this.setMode('hop', 900); return; }
-    const reactions = ['wave', 'hop', 'celebrate'];
-    this.setMode(reactions[Math.floor(Math.random() * reactions.length)], 1800);
-    this.speak(IDLE_LINES[Math.floor(Math.random() * IDLE_LINES.length)]);
-    this.schedule(4000);
+    const run = state.activeRuns[0];
+    if (this.waiting || run) { const c = this.waiting || run.conversationId; this.waiting = null; this.sticky = null; if (!run) this.rest(); go('chat', { c }); return; }
+    this.openMenu();
+  }
+  openMenu() {
+    const now = Date.now(); this.clicks = [...this.clicks.filter((t) => now - t < 3000), now]; const r = this.robot;
+    if (this.clicks.length >= 3) { this.clicks = []; r.act('dizzy', 3000); r.speak('Opa, opa! Fiquei tonto.'); return; }
+    const [pose, label] = snack(); const f = this.pet && this.pet.focus;
+    if (!f) r.act('wave', 1800);
+    menu(this.root, [
+      { header: `${this.cfg.name}, nível ${this.level}` },
+      { label: 'Fazer carinho', icon: 'heart', onClick: () => care(r, 'carinho', 'love', 3000) }, { label, icon: 'cup', onClick: () => care(r, 'lanche', pose, 5200) },
+      { label: 'Dançar', icon: 'music', onClick: () => care(r, 'danca', danceMove(), 5200) }, { label: 'Brincar', icon: 'ball', onClick: () => go('robo', { jogo: '1' }) }, { sep: true },
+      { label: f ? `Parar foco (${clock(f.endsAt)})` : `Foco de ${FOCUS_MIN} min`, icon: 'clock', onClick: () => call('pet:focus', { minutes: f ? 0 : FOCUS_MIN }).catch(() => {}) },
+      { label: 'Criar lembrete', icon: 'bell', onClick: askReminder }, { label: 'Como foi o dia?', icon: 'chart', onClick: () => tellReport(r) }, { label: 'Me dá uma dica', icon: 'info', onClick: () => { r.act('think', 3600); r.speak(mind.tip()); } }, { sep: true },
+      { label: 'Roupas, datas e mais', icon: 'bot', onClick: () => go('robo') }], { width: 236 });
   }
 }

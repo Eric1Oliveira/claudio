@@ -23,6 +23,17 @@ async function findVSCode() {
   return candidates.find((c) => { try { return fs.statSync(c).isFile(); } catch { return false; } }) || null;
 }
 
+const GIT_STATE = { '?': 'novo', A: 'novo', M: 'alterado', D: 'apagado', R: 'renomeado', U: 'em conflito', C: 'novo' };
+// Resumo do git status para quem não lê "## main...origin/main [ahead 1]".
+function gitSummary({ output }) {
+  const lines = String(output || '').split(/\r?\n/).filter(Boolean);
+  if (!lines.length || !lines[0].startsWith('## ')) return { ok: false, text: output || 'Sem informação do git.' };
+  const head = lines[0].slice(3).replace(/^No commits yet on /, '');
+  const n = (re) => Number((re.exec(head) || [])[1] || 0);
+  const files = lines.slice(1).map((l) => ({ state: GIT_STATE[(l.slice(0, 2).trim() || '?')[0]] || 'alterado', path: l.slice(3).replace(/^"|"$/g, '') }));
+  return { ok: true, branch: head.split('...')[0].split(' ')[0], ahead: n(/ahead (\d+)/), behind: n(/behind (\d+)/), count: files.length, files: files.slice(0, 5) };
+}
+
 class LocalActions {
   constructor({ shell }) { this.shell = shell; }
 
@@ -44,11 +55,11 @@ class LocalActions {
   }
 
   async git(p, kind) {
-    const args = kind === 'log' ? ['-C', p, 'log', '--oneline', '--decorate', '-n', '15', '--', '.'] : ['-C', p, 'status', '--short', '--branch', '--', '.'];
+    const args = kind === 'log' ? ['-C', p, 'log', '--oneline', '--decorate', '-n', '15', '--', '.'] : ['-C', p, '-c', 'core.quotepath=false', 'status', '--short', '--branch', '--', '.'];
     const r = await run('git', args, p);
     if (!r.ok) return { title: kind === 'log' ? 'Últimos commits' : 'Alterações (git status)', output: /not a git repository/i.test(r.err) ? 'Esta pasta não é um repositório git.' : r.err || 'git não encontrado.' };
     return { title: kind === 'log' ? 'Últimos commits' : 'Alterações (git status)', output: r.out || 'Nada pendente: a árvore está limpa.' };
   }
 }
 
-module.exports = { LocalActions };
+module.exports = { LocalActions, gitSummary };

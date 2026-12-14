@@ -44,6 +44,7 @@ export function btn(label, { kind = '', icon: ic, onClick, title, size = '', dis
 const nf = new Intl.NumberFormat('pt-BR');
 export const fmt = {
   int: (n) => nf.format(Math.round(Number(n) || 0)),
+  n: (n, one, many) => `${nf.format(n)} ${n === 1 ? one : many}`,
   tokens(n) {
     n = Number(n) || 0;
     if (n >= 1e9) return (n / 1e9).toLocaleString('pt-BR', { maximumFractionDigits: 2 }) + ' bi';

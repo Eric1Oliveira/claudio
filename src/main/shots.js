@@ -23,6 +23,7 @@ function seed(svc) {
   for (const [category, title, content] of notes) brain.create(p.id, { category, title, content }, { force: true });
   brain.create(p.id, { category: 'decisoes', title: 'Cache de 1 hora', content: 'As sessões do Claude Code usam cache de 1 hora; continuar dentro dele custa 10% no contexto relido.', source: 'claude', status: 'sugerida' }, { force: true });
   const conv = runner.createConversation(p.id, 'Ajustar o medidor da janela de uso');
+  const run = (id, status, i) => db.run(`INSERT INTO runs(conversation_id, project_id, prompt, status, started_at, finished_at) VALUES(?, ?, 'demo', ?, ?, ?)`, id, p.id, status, new Date(Date.now() - i * 1000).toISOString(), new Date().toISOString());
   runner.addMessage(conv.id, 'user', 'O medidor da barra lateral deveria mostrar o horário de reinício. Ajuste isso.', { route: { model: 'sonnet', effort: 'medium', level: 'comum', reason: 'Sonnet · esforço médio — tarefa comum: pedido de alteração no código' }, context: { notes: [{ id: 1, title: 'Objetivo do produto', category: 'objetivo' }, { id: 2, title: 'Sem frameworks no front', category: 'regras' }], tokens: 96 } });
   runner.addMessage(conv.id, 'assistant', 'Pronto. O medidor agora mostra **"Reinicia 14:00"** abaixo da barra quando o Claude Code informa o horário.\n\n- `js/app.js`: `renderGaugeMini()` monta a linha de baixo\n- `css/app.css`: estilo `.gm-sub`\n\n```js\nh(\'div\', { class: \'gm-sub\' }, `Reinicia ${fmt.time(w.resetsAt)}`)\n```', {
     status: 'success', model: 'claude-sonnet-4-6', durationMs: 41200, costUsd: 0.0814, numTurns: 7, contextTokens: 38120,
@@ -39,12 +40,26 @@ function seed(svc) {
   });
   runner.addMessage(conv.id, 'user', 'Crie uma tela de boas-vindas para quem abre o CLAUDIO pela primeira vez.', { route: { model: 'sonnet', effort: 'medium', level: 'comum', reason: 'Sonnet · esforço médio — tarefa comum: pedido de alteração no código' }, resumed: true, context: { notes: [], tokens: 0, reused: true } });
   runner.addMessage(conv.id, 'assistant', 'Duas escolhas mudam o resultado.', {
-    status: 'success', model: 'claude-sonnet-4-6', durationMs: 9800, costUsd: 0.0121, usage: { input: 6, output: 310, cacheCreate: 420, cacheRead: 61204, ttl1h: true },
-    questions: [{ title: 'Formato da boas-vindas?', options: [{ label: 'Passo a passo em 3 telas', recommended: true }, { label: 'Uma tela só com atalhos', recommended: false }, { label: 'Dicas dentro do chat', recommended: false }] },
+    status: 'waiting_answer', model: 'claude-sonnet-4-6', durationMs: 9800, costUsd: 0.0121, usage: { input: 6, output: 310, cacheCreate: 420, cacheRead: 61204, ttl1h: true },
+    questions: [{ title: 'Como deve ser a boas-vindas?', options: [{ label: 'Passo a passo em 3 telas', desc: 'Uma coisa por vez, mais fácil para quem nunca usou.', recommended: true }, { label: 'Uma tela só com atalhos', desc: 'Mais rápido para quem já conhece.', recommended: false }, { label: 'Dicas dentro do chat', recommended: false }] },
+      { title: 'Quando ela aparece?', options: [{ label: 'Só na primeira vez', recommended: true }, { label: 'Sempre que não houver projeto', recommended: false }] },
       { title: 'Mostrar o mascote?', options: [{ label: 'Sim, apresentando cada passo', recommended: true }, { label: 'Não', recommended: false }] }],
   });
   db.run("UPDATE conversations SET claude_session_id = 'demo', last_model = 'claude-haiku-4-5-20251001', last_context_tokens = 60300, cache_ttl_min = 60 WHERE id = ?", conv.id);
-  runner.createConversation(p.id, 'Revisar economia do seletor de modelos');
+  const old = runner.createConversation(p.id, 'Revisar economia do seletor de modelos');
+  runner.addMessage(old.id, 'user', 'Revise a economia do seletor e diga onde dá para gastar menos.');
+  runner.addMessage(old.id, 'assistant', '', { status: 'cancelled', steps: [{ kind: 'tool', phase: 'lendo', label: 'Lendo', target: 'src/main/services/router.js', ok: true }] });
+  run(old.id, 'cancelled', 5);
+  const failed = runner.createConversation(p.id, 'Publicar a versão nova');
+  runner.addMessage(failed.id, 'user', 'Publique a versão nova.');
+  runner.addMessage(failed.id, 'assistant', '', { status: 'error', errorKind: 'limite', error: 'Você usou tudo o que a assinatura permite nesta janela de 5 horas. Ela volta às 14:00. Nada foi cobrado.' });
+  run(failed.id, 'error', 4);
+  db.run('UPDATE conversations SET updated_at = ? WHERE id IN (?, ?)', new Date(Date.now() - 5 * 3600000).toISOString(), old.id, failed.id);
+  run(conv.id, 'waiting_answer', 1);
+  const second = db.insert('INSERT INTO projects(name, path, created_at, updated_at) VALUES(?, ?, ?, ?)', 'Loja da Ana', path.join(root, 'tools'), new Date().toISOString(), new Date().toISOString());
+  const shop = runner.createConversation(second, 'Criar a página de produtos');
+  db.run("UPDATE conversations SET updated_at = ? WHERE id = ?", new Date(Date.now() - 3 * 86400000).toISOString(), shop.id);
+  projects.setActive(p.id);
   scheduler.save({ name: 'Pendências da manhã', action: 'claude', project_id: p.id, prompt: 'Liste as pendências do cérebro e sugira a próxima tarefa, sem alterar nada.', recurrence: 'weekdays', time: '08:00', model: 'auto' });
   scheduler.save({ name: 'Relatório do dia', action: 'relatorio_dia', recurrence: 'daily', time: '18:30' });
   notify.add('tarefa', { title: 'Tarefa concluída', body: 'Ajustar o medidor da janela de uso', level: 'success' });
@@ -67,11 +82,12 @@ async function run({ win, dir, svc, app }) {
   if (!process.argv.includes('--no-seed')) { seed(svc); await svc.usage.scan(); win.webContents.reload(); await new Promise((r) => win.webContents.once('did-finish-load', r)); }
   await wait(1500);
   const only = (process.argv.find((a) => a.startsWith('--views=')) || '').slice(8);
-  const views = only ? only.split(',') : ['overview', 'chat', 'projetos', 'cerebro', 'skills', 'modelos', 'agendador', 'consumo', 'economia', 'notificacoes', 'config', 'config?s=mascote'];
+  const views = only ? only.split(',') : ['overview', 'chat', 'projetos', 'cerebro', 'skills', 'modelos', 'agendador', 'consumo', 'economia', 'notificacoes', 'robo', 'config', 'config?s=mascote'];
   const conv = svc.db.get("SELECT id FROM conversations WHERE title LIKE 'Ajustar%' ORDER BY id DESC LIMIT 1");
   let i = 0;
   for (const v of views) {
-    const hash = v === 'chat' && conv ? `#/chat?c=${conv.id}` : `#/${v}`;
+    const named = (t) => (svc.db.get('SELECT id FROM conversations WHERE title LIKE ?', `${t}%`) || {}).id;
+    const hash = v === 'chat' && conv ? `#/chat?c=${conv.id}` : v === 'pausada' ? `#/chat?c=${named('Revisar')}` : v === 'erro' ? `#/chat?c=${named('Publicar')}` : v === 'novo' ? '#/chat?novo=1' : `#/${v}`;
     try {
       await win.webContents.executeJavaScript(`location.hash = ${JSON.stringify(hash)}`);
       await wait(1400);

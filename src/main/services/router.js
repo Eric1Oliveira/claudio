@@ -21,6 +21,7 @@ const SIGNALS = {
   ],
   comum: [
     [/\b(cri\w*|adicion\w*|implement\w*|corrij\w*|corrig\w*|ajust\w*|alter\w*|atualiz\w*|remov\w*|faz\w*|faca|faça|inclu\w*|integr\w*|conect\w*|escrev\w*|test\w*)\b/, 'pedido de alteração no código'],
+    [/\b(quero|queria|preciso|gostaria|bora|vamos)\b.{0,24}\b(sistema|app|aplicativo|site|landing|plataforma|projeto|ferramenta|jogo|loja|painel|dashboard|pagina|tela|modulo|funcionalidade|integracao)\b/, 'criação de algo novo'],
     [/\b(bug|erro|falha|quebr\w*|nao funciona|não funciona)\b/, 'correção de defeito'],
     [/\b(componente|tela|pagina|página|botao|botão|formulario|formulário|funcao|função|endpoint|rota)\b/, 'mudança localizada'],
   ],

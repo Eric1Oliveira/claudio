@@ -1,9 +1,9 @@
 import { h, icon, btn, fmt, mount, field, input, select, toggle, checkRow, seg, confirmDialog, toast, eyebrow, src } from '../ui.js';
-import { state, call, setSetting, emit, on } from '../store.js';
+import { state, call, setSetting, emit, on, go } from '../store.js';
 
 const SECTIONS = [
-  ['geral', 'Geral', 'gear'], ['aparencia', 'Aparência', 'sidebar'], ['claude', 'Claude Code', 'terminal'], ['economia', 'Economia', 'leaf'],
-  ['notificacoes', 'Notificações', 'bell'], ['mascote', 'Mascote', 'bolt'], ['backup', 'Backup e dados', 'archive'],
+  ['geral', 'Geral', 'gear'], ['aparencia', 'Aparência', 'sidebar'], ['ilha', 'Ilha no topo', 'island'], ['claude', 'Claude Code', 'terminal'], ['economia', 'Economia', 'leaf'],
+  ['notificacoes', 'Avisos', 'bell'], ['mascote', 'Robô', 'bot'], ['backup', 'Backup e dados', 'archive'],
   ['atualizacoes', 'Atualizações', 'refresh'], ['sobre', 'Sobre', 'info'],
 ];
 
@@ -44,8 +44,14 @@ export default async function settings(root, params) {
       node = [eyebrow('Tema'), h('div', { class: 'panel set-panel' },
         h('div', { class: 'check-row' }, h('div', { class: 'grow' }, h('b', 'Tema'), h('div', { class: 'hint' }, 'Grafite é o padrão, pensado para longas sessões.')),
           seg([{ value: 'grafite', label: 'Grafite (escuro)' }, { value: 'claro', label: 'Claro' }], s['ui.theme'], (v) => set('ui.theme', v))),
-        checkRow('Reduzir animações', 'Desliga transições e o movimento do mascote. O Windows também pode pedir isso nas opções de acessibilidade.', s['ui.reduceMotion'], (v) => set('ui.reduceMotion', v)),
+        checkRow('Reduzir animações', 'Desliga transições e o movimento do robô. O Windows também pode pedir isso nas opções de acessibilidade.', s['ui.reduceMotion'], (v) => set('ui.reduceMotion', v)),
+        checkRow('Modo foco', 'Esconde a barra lateral e a lista de conversas. Só você e o Claude. Atalho: Ctrl+Shift+F.', s['ui.focusMode'], (v) => set('ui.focusMode', v)),
         checkRow('Barra lateral recolhida', 'Mostra só os ícones. Em janelas estreitas ela recolhe sozinha.', s['ui.sidebarCollapsed'], (v) => set('ui.sidebarCollapsed', v)))];
+    } else if (section === 'ilha') {
+      node = [eyebrow('Ilha'), h('div', { class: 'panel set-panel' },
+        checkRow('Mostrar a ilha no topo da tela', 'Uma barrinha sempre visível, mesmo com o CLAUDIO fechado na bandeja. Mostra o que o Claude está fazendo e quanto resta do limite.', s['island.enabled'], (v) => set('island.enabled', v)),
+        checkRow('Abrir ao passar o mouse', 'Desligado, ela só abre com um clique.', s['island.hover'], (v) => set('island.hover', v)),
+        h('div', { class: 'check-row' }, h('div', { class: 'grow' }, h('b', 'Posição'), h('div', { class: 'hint' }, 'Arraste a ilha para onde quiser. Soltando perto do centro do topo, ela encaixa de volta.')), btn('Voltar para o centro', { size: 'sm', icon: 'refresh', onClick: async () => { await call('island:center'); toast('A ilha voltou para o centro'); } })))];
     } else if (section === 'claude') {
       const cli = state.cli || {};
       const auth = cli.auth || {};
@@ -74,14 +80,14 @@ export default async function settings(root, params) {
           h('div', { class: 'check-row' }, h('div', { class: 'grow' }, h('b', 'Idioma das respostas'), h('div', { class: 'hint' }, 'Instrução curta enviada no início de cada conversa.')),
             select([{ value: 'pt-BR', label: 'Português (Brasil)' }, { value: 'en', label: 'English' }, { value: 'es', label: 'Español' }, { value: 'auto', label: 'Sem instrução (o Claude decide)' }], s['claude.responseLanguage'], (v) => set('claude.responseLanguage', v), { style: { width: '240px' } })),
           checkRow('Ler o uso oficial da conta', 'Mostra o mesmo percentual do painel de uso do Claude (sessão de 5 h e semana). O CLAUDIO usa o login que o Claude Code já guarda neste PC só para essa consulta: nada é gravado e nada vai para outro lugar além da Anthropic.', s['usage.accountOfficial'], (v) => set('usage.accountOfficial', v)),
-          checkRow('Respostas enxutas e autônomas', 'O Claude age sem pedir confirmação, não narra cada passo, verifica antes de dar por pronto e responde em até 3 linhas. Só pergunta para alinhar algo novo, de uma vez, com opções para clicar. Vale para conversas novas.', s['claude.leanReplies'], (v) => set('claude.leanReplies', v)),
+          checkRow('Respostas enxutas e autônomas', 'O Claude faz até o fim sem pedir confirmação, confere antes de dar por pronto e responde em poucas linhas. Vale para conversas novas. Ligado ou não, ele pergunta antes de construir algo novo, com opções para clicar.', s['claude.leanReplies'], (v) => set('claude.leanReplies', v)),
           checkRow('Texto ao vivo', 'Mostra a resposta enquanto é escrita. Não muda o consumo.', s['claude.partialMessages'], (v) => set('claude.partialMessages', v)),
           checkRow('Carregar conectores MCP', 'Desligado, as conversas do CLAUDIO não carregam servidores MCP nem os conectores do claude.ai. Eles conectam no meio de cada resposta e fazem o cache da conversa ser regravado. Ligue só se precisar de uma ferramenta MCP aqui.', s['claude.loadMcp'], (v) => set('claude.loadMcp', v)),
           checkRow('Memória automática do Claude Code', 'Desligada, o Claude Code não carrega o índice de memórias da pasta (3 a 6 mil tokens por chamada, medido). A memória do projeto continua chegando pelo cérebro do CLAUDIO.', s['claude.autoMemory'], (v) => set('claude.autoMemory', v)),
           checkRow('Mover dados da máquina para fora do system prompt', 'Opção oficial --exclude-dynamic-system-prompt-sections. Com ela, conversas novas releem do cache o início que outras conversas já gravaram, inclusive em outros projetos.', s['claude.excludeDynamicSections'], (v) => set('claude.excludeDynamicSections', v))),
         eyebrow('Diretórios autorizados em todos os projetos'),
         h('div', { class: 'panel set-panel' },
-          h('p', { class: 'hint' }, 'Além da pasta de cada projeto. Prefira autorizar por projeto, em Projetos › Diretórios.'),
+          h('p', { class: 'hint' }, 'Além da pasta de cada projeto. Prefira autorizar por projeto, em Projetos › Ajustes.'),
           dirs.length ? dirs.map((d) => h('div', { class: 'pj-dir' }, icon('lock'), h('span', { class: 'grow mono small' }, d), btn('Remover', { size: 'sm', kind: 'ghost', onClick: async () => { state.settings = await call('claude:removeGlobalDir', { dir: d }); render(); } }))) : h('p', { class: 'muted small' }, 'Nenhum.'),
           h('div', { style: { padding: '10px 0 14px' } }, btn('Autorizar diretório', { size: 'sm', icon: 'plus', onClick: async () => { state.settings = await call('claude:addGlobalDir'); render(); } })))];
     } else if (section === 'economia') {
@@ -117,17 +123,21 @@ export default async function settings(root, params) {
     } else if (section === 'mascote') {
       const b = s['mascot.behaviors'];
       const setB = (k, v) => set('mascot.behaviors', { ...S()['mascot.behaviors'], [k]: v });
-      node = [eyebrow('Robô CLAUDIO'), h('div', { class: 'panel set-panel' },
-        checkRow('Mostrar o mascote', 'Um robô pequeno que reage ao que o Claude está fazendo. Leve: pausa quando a janela está escondida.', s['mascot.enabled'], (v) => set('mascot.enabled', v)),
+      node = [eyebrow('Robô'), h('div', { class: 'panel set-panel' },
+        checkRow('Mostrar o robô', 'Reage ao que o Claude está fazendo, marca foco e guarda lembretes. Leve: pausa quando a janela está escondida.', s['mascot.enabled'], (v) => set('mascot.enabled', v)),
         h('div', { class: 'check-row' }, h('div', { class: 'grow' }, h('b', 'Tamanho')), seg([{ value: 's', label: 'Pequeno' }, { value: 'm', label: 'Médio' }, { value: 'l', label: 'Grande' }], s['mascot.size'], (v) => set('mascot.size', v))),
         h('div', { class: 'check-row' }, h('div', { class: 'grow' }, h('b', 'Onde ele fica'), h('div', { class: 'hint' }, 'Na barra lateral ele nunca cobre controles. No rodapé, desvia de botões e campos.')),
           select([{ value: 'sidebar', label: 'Bancada da barra lateral' }, { value: 'rodape', label: 'Rodapé da janela' }, { value: 'canto', label: 'Canto inferior direito' }], s['mascot.position'], (v) => set('mascot.position', v), { style: { width: '230px' } })),
-        checkRow('Silenciar falas', 'Sem balões de texto; ele só se mexe.', s['mascot.muted'], (v) => set('mascot.muted', v))),
+        checkRow('Comemorar as datas do Brasil', 'Roupa, enfeites e festa no Natal, Carnaval, São João, feriados e outras datas. As móveis são calculadas todo ano.', s['mascot.festive'], (v) => set('mascot.festive', v)),
+        checkRow('Aparecer na ilha', 'Quando você está em outro programa, ele desce num balanço para avisar que terminou, perguntar ou dar um oi.', s['mascot.island'], (v) => set('mascot.island', v)),
+        checkRow('Sons', 'Bipes curtos ao terminar, perguntar e lembrar.', s['mascot.sounds'], (v) => set('mascot.sounds', v)),
+        checkRow('Silenciar falas', 'Sem balões de texto; ele só se mexe.', s['mascot.muted'], (v) => set('mascot.muted', v)),
+        h('div', { class: 'check-row' }, h('div', { class: 'grow' }, h('b', 'Nome, roupas, jogos e datas'), h('div', { class: 'hint' }, 'Ficam na página dele.')), btn('Abrir página', { size: 'sm', onClick: () => go('robo') }))),
       eyebrow('Comportamentos'), h('div', { class: 'panel set-panel' },
         checkRow('Andar pela bancada', null, b.andar, (v) => setB('andar', v)),
-        checkRow('Mexer nas ferramentas', null, b.ferramentas, (v) => setB('ferramentas', v)),
-        checkRow('Sentar e descansar', null, b.descansar, (v) => setB('descansar', v)),
-        checkRow('Reações aleatórias', 'Olhar em volta, pular.', b.aleatorio, (v) => setB('aleatorio', v)),
+        checkRow('Trabalhar na bancada', 'Usar ferramentas, varrer.', b.ferramentas, (v) => setB('ferramentas', v)),
+        checkRow('Sentar e cochilar', null, b.descansar, (v) => setB('descansar', v)),
+        checkRow('Fazer coisas por conta própria', 'Tomar café, ler, tocar violão, bater bola, dar um oi na ilha.', b.aleatorio, (v) => setB('aleatorio', v)),
         checkRow('Reagir ao Claude', 'Trabalha durante as tarefas, comemora ao concluir, se preocupa com erros e chama você quando precisa de autorização.', b.reagir, (v) => setB('reagir', v)))];
     } else if (section === 'backup') {
       const list = await call('backup:list');
@@ -204,7 +214,10 @@ export default async function settings(root, params) {
   }
 
   const offUpdate = on('update', (u) => { state.update = u; if (section === 'atualizacoes') render(); });
+  // Ilha ligada ou escondida por fora (bandeja ou a própria ilha): o interruptor acompanha.
+  let shownIsland = S()['island.enabled'];
+  const offSettings = on('settings', (s) => { const changed = s['island.enabled'] !== shownIsland; shownIsland = s['island.enabled']; if (changed && section === 'ilha') render(); });
 
   await render();
-  return { update: (p) => { if (p.s) { section = p.s; render(); } }, cleanup: () => offUpdate() };
+  return { update: (p) => { if (p.s) { section = p.s; render(); } }, cleanup: () => { offUpdate(); offSettings(); } };
 }

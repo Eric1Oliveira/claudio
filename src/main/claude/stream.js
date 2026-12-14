@@ -41,31 +41,164 @@ function resultChars(content) {
   return JSON.stringify(content).length;
 }
 
-const MEMORY_TAG = /<claudio-memoria(?:\s+tipo="([a-z_]+)")?\s*>([\s\S]*?)<\/claudio-memoria>/gi;
+// ---------- tags <claudio-…> ----------
+// O Claude devolve perguntas e aprendizados em blocos <claudio-pergunta> e <claudio-memoria>. Ele nem sempre acerta
+// o formato (aspas no título, bloco sem fechar, cerca de código em volta), então a leitura tolera esses desvios.
+const OPEN_QUOTED = /<claudio-(pergunta|memoria)(?:\s+([^\n]*?["'”’]))?\s*>/i; // termina na aspa final: o título pode ter ">" ou aspas
+const OPEN_LOOSE = /<claudio-(pergunta|memoria)\b([^>\n]*)>/i;
+const ANY_OPEN = /<claudio-(?:pergunta|memoria)\b/i;
+const FENCE = /(^|\n)[ \t]*(`{3,}|~{3,})[^\n]*\n([\s\S]*?)\n[ \t]*\2[ \t]*(?=\n|$)/g;
+
+function matchOpen(text) {
+  const a = OPEN_QUOTED.exec(text); const b = OPEN_LOOSE.exec(text);
+  if (a && b) return b.index < a.index ? b : a;
+  return a || b;
+}
+
+// Bloco que não foi fechado: vale só até o fim da lista de opções; o resto continua sendo texto.
+function unclosedLength(body) {
+  let used = 0; let sawOption = false;
+  for (const part of body.split(/(\n\s*\n)/)) {
+    if (sawOption && part.trim() && !/^\s*(?:[-*•–]|\d+[.)])\s/.test(part)) break;
+    if (/(?:^|\n)\s*(?:[-*•–]|\d+[.)])\s/.test(part)) sawOption = true;
+    used += part.length;
+  }
+  return used;
+}
+
+function scanBlocks(text, onBlock) {
+  let out = ''; let rest = text;
+  for (;;) {
+    const m = matchOpen(rest);
+    if (!m) return out + rest;
+    if (rest[m.index - 1] === '`') { // citada em código na linha: é texto, não um bloco
+      const skip = m.index + m[0].length;
+      out += rest.slice(0, skip); rest = rest.slice(skip);
+      continue;
+    }
+    out += rest.slice(0, m.index);
+    const after = rest.slice(m.index + m[0].length);
+    const close = new RegExp(`</\\s*claudio-${m[1]}\\s*>`, 'i').exec(after);
+    const next = after.search(ANY_OPEN);
+    let body; let used;
+    if (close && (next < 0 || close.index < next)) { body = after.slice(0, close.index); used = close.index + close[0].length; }
+    else { const limit = next >= 0 ? next : after.length; used = unclosedLength(after.slice(0, limit)); body = after.slice(0, used); }
+    const keep = onBlock(m[1].toLowerCase(), m[2] || '', body);
+    if (keep) out += rest.slice(m.index, m.index + m[0].length + used);
+    rest = after.slice(used);
+  }
+}
+
+// Tira os blocos do texto e chama onBlock(nome, atributos, corpo). Um exemplo dentro de um bloco de código fica
+// como está; se a cerca só embrulha as tags (erro comum do modelo), ela é descartada.
+function takeBlocks(text, onBlock) {
+  const src = String(text || '');
+  let out = ''; let last = 0;
+  for (const m of src.matchAll(FENCE)) {
+    out += scanBlocks(src.slice(last, m.index), onBlock);
+    const onlyTags = ANY_OPEN.test(m[3]) && !scanBlocks(m[3], () => false).trim();
+    out += onlyTags ? m[1] + scanBlocks(m[3], onBlock) : m[0];
+    last = m.index + m[0].length;
+  }
+  return (out + scanBlocks(src.slice(last), onBlock)).replace(/\n{3,}/g, '\n\n').trim();
+}
+
+const unescapeHtml = (s) => s.replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+
 function extractMemories(text) {
   const items = [];
-  const clean = String(text || '').replace(MEMORY_TAG, (_, tipo, body) => {
+  const clean = takeBlocks(text, (name, attrs, body) => {
+    if (name !== 'memoria') return true;
     const t = body.trim();
-    if (t) items.push({ tipo: (tipo || 'decisao').toLowerCase(), text: t.slice(0, 600) });
-    return '';
-  }).replace(/\n{3,}/g, '\n\n').trim();
+    const tipo = /tipo\s*=\s*["'“]?([a-z_]+)/i.exec(attrs);
+    if (t) items.push({ tipo: (tipo ? tipo[1] : 'decisao').toLowerCase(), text: t.slice(0, 600) });
+    return false;
+  });
   return { clean, items };
 }
 
-const QUESTION_TAG = /<claudio-pergunta(?:\s+titulo="([^"]*)")?\s*>([\s\S]*?)<\/claudio-pergunta>/gi;
-const RECOMMENDED = /\s*\(recomendad[oa]\)\s*$/i;
+const MAX_QUESTIONS = 4;
+const MAX_OPTIONS = 6;
+const BULLET = /^(?:[-*•–]|\d+[.)]|[a-hA-H][.)])\s+(?:\[[ x]?\]\s+)?/;
+const RECOMMENDED = /\s*(?:[([]\s*(?:op[çc][ãa]o\s+)?recomendad[oa](?:\s[^)\]]*)?[)\]]|[—–-]\s*recomendad[oa]\s*\.?$)/i;
+// A interface sempre oferece resposta livre; uma opção "Outro" clicada não diria nada ao Claude.
+const FREE_OPTION = /^outr[oa]s?(?:\s+(?:op[çc][ãa]o|resposta))?\s*(?:[(:.…].*)?$/i;
+const plain = (s) => unescapeHtml(s).replace(/\*\*|__|`/g, '').trim();
+
+function parseOption(line) {
+  const recommended = RECOMMENDED.test(line);
+  const text = plain(line.replace(RECOMMENDED, '')).replace(/\s+([:;,.])/g, '$1');
+  const m = /^(.{2,80}?)\s+[—–-]\s+(.{3,})$/.exec(text);
+  return { label: (m ? m[1] : text).slice(0, 200), ...(m ? { desc: m[2].slice(0, 240) } : {}), recommended };
+}
+
+function parseQuestion(attrs, body) {
+  const at = /t[ií]t(?:ulo|le)\s*=\s*["“'‘]([\s\S]*?)["”'’](?=\s+[\w-]+\s*=|\s*$)/i.exec(attrs) || /t[ií]t(?:ulo|le)\s*=\s*(.+)$/i.exec(attrs);
+  let title = at ? plain(at[1]) : '';
+  const lines = body.split('\n').map((l) => l.trim()).filter(Boolean);
+  const bulleted = lines.some((l) => BULLET.test(l));
+  const raw = [];
+  for (const l of lines) {
+    if (BULLET.test(l)) raw.push(l.replace(BULLET, ''));
+    else if (!title && !raw.length) title = plain(l);
+    else if (!bulleted) raw.push(l);
+    else if (raw.length) raw[raw.length - 1] += `${/\s[—–-]\s/.test(raw[raw.length - 1]) ? ' ' : ' — '}${l}`; // explicação na linha de baixo
+  }
+  if (!title) return null;
+  const options = [];
+  for (const o of raw.map(parseOption)) {
+    if (!o.label || FREE_OPTION.test(o.label) || options.some((x) => x.label.toLowerCase() === o.label.toLowerCase())) continue;
+    if (o.recommended && options.some((x) => x.recommended)) o.recommended = false;
+    options.push(o);
+  }
+  return { title: title.slice(0, 240), options: options.slice(0, MAX_OPTIONS) };
+}
+
 function extractQuestions(text) {
   const questions = [];
-  const clean = String(text || '').replace(QUESTION_TAG, (_, titulo, body) => {
-    const lines = body.split('\n').map((l) => l.trim()).filter(Boolean);
-    let title = (titulo || '').trim();
-    if (!title && lines.length && !/^([-*•]|\d+[.)])\s/.test(lines[0])) title = lines.shift();
-    const options = lines.map((l) => l.replace(/^([-*•]|\d+[.)])\s*/, '')).filter(Boolean).slice(0, 6)
-      .map((l) => ({ label: l.replace(RECOMMENDED, '').slice(0, 200), recommended: RECOMMENDED.test(l) }));
-    if (title && options.length) questions.push({ title: title.slice(0, 200), options });
-    return '';
-  }).replace(/\n{3,}/g, '\n\n').trim();
-  return { clean, questions: questions.slice(0, 4) };
+  const clean = takeBlocks(text, (name, attrs, body) => {
+    if (name !== 'pergunta') return true;
+    const q = parseQuestion(attrs, body);
+    if (q && !questions.some((x) => x.title === q.title)) questions.push(q);
+    return false;
+  });
+  return { clean, questions: questions.slice(0, MAX_QUESTIONS) };
+}
+
+const stripTags = (text) => takeBlocks(text, () => false);
+
+// Filtro do texto ao vivo: as tags chegam quebradas em pedaços ("<clau", "dio-pergunta tit…") e não podem piscar na
+// tela. Solta o texto normal na hora e segura só o que é, ou ainda pode virar, uma tag.
+class TagStream {
+  constructor() { this.buf = ''; this.inside = null; this.prev = ''; }
+
+  // Devolve { text, closed }: o texto visível e quantos blocos de pergunta terminaram neste trecho.
+  feed(chunk) {
+    this.buf += chunk;
+    let text = ''; let closed = 0;
+    const emit = (s) => { if (s) { text += s; this.prev = s[s.length - 1]; } };
+    for (;;) {
+      if (this.inside) {
+        const m = new RegExp(`</\\s*claudio-${this.inside}\\s*>`, 'i').exec(this.buf);
+        if (!m) break;
+        if (this.inside === 'pergunta') closed++;
+        this.buf = this.buf.slice(m.index + m[0].length); this.inside = null;
+        continue;
+      }
+      const i = this.buf.indexOf('<');
+      if (i < 0) { emit(this.buf); this.buf = ''; break; }
+      emit(this.buf.slice(0, i)); this.buf = this.buf.slice(i);
+      const head = this.buf.slice(0, 9).toLowerCase();
+      const maybe = this.prev !== '`' && '<claudio-'.startsWith(head);
+      if (maybe) {
+        const m = matchOpen(this.buf);
+        if (m && m.index === 0) { this.inside = m[1].toLowerCase(); this.buf = this.buf.slice(m[0].length); continue; }
+        if (this.buf.length < 600 && !/\n\s*\n/.test(this.buf)) break; // pode completar no próximo trecho
+      }
+      emit('<'); this.buf = this.buf.slice(1);
+    }
+    return { text, closed };
+  }
 }
 
 class RunState {
@@ -80,7 +213,11 @@ class RunState {
     this.detail = '';
     this.steps = []; // linha do tempo: { kind: 'text'|'tool', ... }
     this.tools = new Map();
-    this.liveText = '';
+    this.liveText = ''; // só o que aparece na tela (sem tags)
+    this.liveRaw = '';
+    this.tags = new TagStream();
+    this.questions = [];
+    this.seen = new Set();
     this.baseContext = null;
     this.result = null;
     this.rateLimit = null;
@@ -95,10 +232,18 @@ class RunState {
     if (!ev || typeof ev !== 'object') return out;
     const setPhase = (phase, detail = '') => {
       if (phase !== this.phase || detail !== this.detail) {
-        this.phase = phase; this.detail = detail;
+        this.phase = phase; this.detail = detail; this.seen.add(phase);
         out.push({ type: 'phase', phase, detail });
       }
     };
+
+    const ask = (questions) => {
+      if (!questions.length) return;
+      this.questions = questions;
+      setPhase('perguntando', questions.length === 1 ? '1 pergunta' : `${questions.length} perguntas`);
+      out.push({ type: 'questions', questions });
+    };
+    const resetLive = () => { this.liveText = ''; this.liveRaw = ''; this.tags = new TagStream(); };
 
     switch (ev.type) {
       case 'system':
@@ -122,10 +267,14 @@ class RunState {
           else if (b.type === 'text') setPhase('escrevendo');
           else if (b.type === 'tool_use') { const d = describeTool(b.name, {}, this.root); setPhase(d.phase, d.label); }
         } else if (e.type === 'content_block_delta' && e.delta && e.delta.type === 'text_delta') {
-          this.liveText += e.delta.text;
-          out.push({ type: 'delta', text: e.delta.text });
+          this.liveRaw += e.delta.text;
+          const r = this.tags.feed(e.delta.text);
+          this.liveText += r.text;
+          if (r.text) out.push({ type: 'delta', text: r.text });
+          if (this.tags.inside === 'pergunta') setPhase('perguntando', this.detail);
+          if (r.closed) ask(extractQuestions(this.liveRaw).questions);
         } else if (e.type === 'message_start') {
-          this.liveText = '';
+          resetLive();
         }
         break;
       }
@@ -151,8 +300,9 @@ class RunState {
             const last = this.steps[this.steps.length - 1];
             if (last && last.kind === 'text' && last.msgId === msg.id) last.text += block.text;
             else this.steps.push({ kind: 'text', text: block.text, msgId: msg.id });
-            out.push({ type: 'text', text: block.text });
-            this.liveText = '';
+            out.push({ type: 'text', text: stripTags(block.text) });
+            resetLive();
+            if (ANY_OPEN.test(block.text)) ask(extractQuestions(this.finalText()).questions);
           } else if (block.type === 'tool_use') {
             const d = describeTool(block.name, block.input, this.root);
             const tool = { id: block.id, name: block.name, input: block.input || {}, ...d, ok: null, chars: 0, at: Date.now() };
@@ -244,6 +394,7 @@ class RunState {
       isError: !!r.is_error,
       subtype: r.subtype || null,
       resultText: typeof r.result === 'string' ? r.result : '',
+      errors: Array.isArray(r.errors) ? r.errors.join('\n') : '',
       apiErrorStatus: r.api_error_status || null,
     };
   }
@@ -264,4 +415,4 @@ class LineSplitter {
   flush() { const l = this.buf.trim(); this.buf = ''; if (l) this.onLine(l); }
 }
 
-module.exports = { RunState, LineSplitter, describeTool, extractMemories, extractQuestions, shortPath, READ_TOOLS, EDIT_TOOLS, EXEC_TOOLS };
+module.exports = { RunState, LineSplitter, TagStream, describeTool, extractMemories, extractQuestions, stripTags, shortPath, READ_TOOLS, EDIT_TOOLS, EXEC_TOOLS };

@@ -17,7 +17,7 @@ function t(name, fn) {
 function eq(a, b, msg = '') { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${msg} esperado ${JSON.stringify(b)}, veio ${JSON.stringify(a)}`); }
 function ok(v, msg = 'esperado verdadeiro') { if (!v) throw new Error(msg); }
 
-const { RunState, LineSplitter, extractMemories, extractQuestions, describeTool } = src('claude/stream.js');
+const { RunState, LineSplitter, TagStream, extractMemories, extractQuestions, stripTags, describeTool } = src('claude/stream.js');
 const { classify, route, localSuggestions } = src('services/router.js');
 const { computeNext } = src('services/scheduler.js');
 const { parseFrontmatter } = src('services/skills.js');
@@ -27,8 +27,9 @@ const { Settings } = src('services/settings.js');
 const { Brain } = src('services/brain.js');
 const { Economy } = src('services/economy.js');
 const { Skills } = src('services/skills.js');
-const { buildStaticPrompt, buildContext, shouldStartFresh, keepWarmModel, ruleForDenial } = src('claude/runner.js');
-const { scanStructure, isInside } = src('services/projects.js');
+const { Runner, explainFailure, buildStaticPrompt, buildContext, shouldStartFresh, keepWarmModel, ruleForDenial } = src('claude/runner.js');
+const { Projects, scanStructure, isInside } = src('services/projects.js');
+const { gitSummary } = src('services/local.js');
 
 function feed(file) {
   const st = new RunState({ root: 'C:\\proj' });
@@ -78,6 +79,8 @@ const fakeSettings = { get: (k) => ({ 'models.map': { simples: { model: 'haiku',
 t('classifica pedidos', () => {
   eq(classify('o que faz o arquivo main.js?').level, 'simples');
   eq(classify('corrija o bug do botão de salvar na tela de projetos').level, 'comum');
+  eq(classify('quero um sistema de agendamento para minha barbearia').level, 'comum', 'projeto novo não é tarefa simples');
+  eq(classify('quais telas o projeto tem?').level, 'simples');
   eq(classify('quero redesenhar a arquitetura do sistema de pagamentos').level, 'complexo');
 });
 t('regra do projeto vence o automático; manual vence tudo', () => {
@@ -259,8 +262,46 @@ t('perguntas de alinhamento viram opções (formato real devolvido pelo Sonnet)'
   eq(r.clean, 'Preciso alinhar.');
   eq(r.questions, [
     { title: 'Estilo visual?', options: [{ label: 'Escuro', recommended: true }, { label: 'Claro', recommended: false }] },
-    { title: 'Qual o nome?', options: [{ label: 'Placeholder', recommended: false }, { label: 'Já tenho', recommended: false }] }]);
+    { title: 'Qual o nome?', options: [{ label: 'Placeholder', recommended: false }, { label: 'Já tenho', recommended: false }] },
+    { title: 'Vazia', options: [] }], 'pergunta sem opções vira resposta livre, não some');
   eq(extractQuestions('Feito.').questions, []);
+});
+t('perguntas: tolera os desvios de formato do modelo', () => {
+  const one = (txt) => { const r = extractQuestions(txt); eq(r.questions.length, 1, `"${txt.slice(0, 40)}": quantidade`); eq(r.clean, '', 'texto limpo'); return r.questions[0]; };
+  eq(one('<claudio-pergunta titulo="Usar "Kanban" ou lista?">\n- Lista\n- Kanban\n</claudio-pergunta>').title, 'Usar "Kanban" ou lista?', 'aspas dentro do título');
+  eq(one('<claudio-pergunta titulo="Login > painel?">\n- Sim\n- Não\n</claudio-pergunta>').title, 'Login > painel?', '">" no título');
+  eq(one("<claudio-pergunta título='Tema?'>\n- A\n</claudio-pergunta>").title, 'Tema?', 'aspas simples e acento');
+  eq(one('<claudio-pergunta titulo=“Tema?”>\n- A\n</claudio-pergunta>').title, 'Tema?', 'aspas curvas');
+  eq(one('```xml\n<claudio-pergunta titulo="Tema?">\n- A\n- B\n</claudio-pergunta>\n```').options.length, 2, 'embrulhada em bloco de código');
+  eq(one('<claudio-pergunta titulo="Tema?">\n- **Escuro** — cansa menos (recomendado)\n- Claro\n- Outro (me diga qual)\n</claudio-pergunta>').options,
+    [{ label: 'Escuro', desc: 'cansa menos', recommended: true }, { label: 'Claro', recommended: false }], 'negrito, explicação e "Outro" fora');
+  eq(one('<claudio-pergunta titulo="Tema?">\n1) Escuro (opção recomendada)\n   Cansa menos\n2) Claro\n</claudio-pergunta>').options[0], { label: 'Escuro', desc: 'Cansa menos', recommended: true }, 'explicação na linha de baixo');
+  eq(one('<claudio-pergunta titulo="Equipe?">\n- Só 1 (o dono)\n- 2 a 5 pessoas (recomendado para equipe)\n- Mais de 5 (não recomendado)\n</claudio-pergunta>').options.map((o) => [o.label, o.recommended]),
+    [['Só 1 (o dono)', false], ['2 a 5 pessoas', true], ['Mais de 5 (não recomendado)', false]], 'recomendação com ressalva (saída real do Sonnet)');
+  const cut = extractQuestions('Oi.\n<claudio-pergunta titulo="A?">\n- 1a\n- 1b\n<claudio-pergunta titulo="B?">\n- 2a\n- 2b\n\nAguardo você.');
+  eq(cut.questions.map((q) => [q.title, q.options.length]), [['A?', 2], ['B?', 2]], 'blocos sem fechar');
+  eq(cut.clean, 'Oi.\nAguardo você.');
+  const doc = 'Use `<claudio-pergunta titulo="X">` assim:\n\n```\nExemplo:\n<claudio-pergunta titulo="X">\n- a\n</claudio-pergunta>\n```';
+  eq(extractQuestions(doc), { clean: doc, questions: [] }, 'exemplo em código não vira pergunta');
+  eq(extractQuestions(Array.from({ length: 6 }, (_, i) => `<claudio-pergunta titulo="P${i}?">\n- a\n</claudio-pergunta>`).join('\n')).questions.length, 4, 'no máximo 4');
+  eq(stripTags('Feito.\n<claudio-memoria tipo="regra">x</claudio-memoria>'), 'Feito.');
+});
+t('texto ao vivo nunca mostra as tags, com qualquer corte do stream', () => {
+  const raw = 'Antes: a < b.\n\n<claudio-pergunta titulo="Estilo?">\n- Escuro (recomendado)\n- Claro\n</claudio-pergunta>\nFim <b>.\n<claudio-memoria tipo="regra">segredo</claudio-memoria>';
+  for (const size of [1, 2, 3, 7, 16, 999]) {
+    const ts = new TagStream(); let out = ''; let closed = 0;
+    for (let i = 0; i < raw.length; i += size) { const r = ts.feed(raw.slice(i, i + size)); out += r.text; closed += r.closed; ok(!/claudio|Escuro|segredo/.test(out), `vazou com pedaços de ${size}: ${out}`); }
+    eq(out, 'Antes: a < b.\n\n\nFim <b>.\n', `pedaços de ${size}`); eq(closed, 1);
+  }
+});
+t('stream avisa cada pergunta pronta e muda a fase', () => {
+  const st = new RunState(); const seen = [];
+  const raw = 'Duas escolhas.\n<claudio-pergunta titulo="A?">\n- x\n- y\n</claudio-pergunta>\n<claudio-pergunta titulo="B?">\n- z\n</claudio-pergunta>';
+  for (const c of raw) for (const u of st.push({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: c } } })) if (u.type === 'questions') seen.push(u.questions.length);
+  eq(seen, [1, 2]); eq(st.phase, 'perguntando'); ok(!st.liveText.includes('claudio'));
+  const out = st.push({ type: 'assistant', message: { id: 'm', content: [{ type: 'text', text: raw }] } });
+  eq(out.find((u) => u.type === 'text').text, 'Duas escolhas.'); eq(out.find((u) => u.type === 'questions').questions.length, 2);
+  eq(extractQuestions(st.finalText()).questions.length, 2, 'texto original preservado para o fim');
 });
 t('mede cache perdido chamada a chamada (números reais) e ignora execução saudável', () => {
   const fake = (calls) => ({ summary: () => ({ skills: [], usage: { input: 0, cacheCreate: 0, cacheRead: 0, output: 0 }, costUsd: 0, numTurns: calls.length }),
@@ -294,8 +335,8 @@ t('contexto do projeto traz regras de diretório e estrutura; system prompt é i
   ok(sp.includes('português') && sp.includes('claudio-memoria') && !sp.includes('C:\\x'), 'nada específico do projeto no system prompt');
   eq(buildStaticPrompt({ language: 'pt-BR', autoLearn: true }), sp);
   const lean = buildStaticPrompt({ language: 'pt-BR', autoLearn: true, lean: true });
-  ok(lean.includes('até 3 linhas') && lean.includes('<claudio-pergunta') && !lean.includes('pergunte em uma linha'), 'enxuto: age direto e só pergunta para alinhar');
-  ok(sp.includes('pergunte em uma linha'), 'desligado: comportamento anterior');
+  ok(lean.includes('até 3 linhas') && !sp.includes('até 3 linhas'), 'respostas enxutas só quando ligado');
+  for (const x of [lean, sp]) ok(x.includes('ANTES de criar') && x.includes('<claudio-pergunta titulo="Pergunta curta e clara?">\n- Opção recomendada (recomendado)'), 'pergunta de alinhamento vale nos dois modos');
 });
 t('conversa fria e grande começa sessão nova; quente, pequena ou autorização não', () => {
   const st = { get: (k) => ({ 'economy.freshWhenCold': true, 'economy.freshColdTokens': 40000 })[k] };
@@ -303,6 +344,7 @@ t('conversa fria e grande começa sessão nova; quente, pequena ou autorização
   ok(!shouldStartFresh({ resumeId: 's', warm: true, lastContext: 112218, extraAllowed: [], settings: st }), 'quente');
   ok(!shouldStartFresh({ resumeId: 's', warm: false, lastContext: 20000, extraAllowed: [], settings: st }), 'pequena');
   ok(!shouldStartFresh({ resumeId: 's', warm: false, lastContext: 112218, extraAllowed: ['Write'], settings: st }), 'autorização');
+  ok(!shouldStartFresh({ resumeId: 's', warm: false, lastContext: 112218, extraAllowed: [], settings: st, answering: true }), 'resposta às perguntas');
   ok(!shouldStartFresh({ resumeId: null, warm: false, lastContext: 112218, extraAllowed: [], settings: st }), 'sem sessão');
 });
 t('mantém o modelo quente só quando trocar sairia mais caro e nunca segura upgrade', () => {
@@ -325,6 +367,175 @@ t('estrutura ignora node_modules e mede caminhos', () => {
   ok(isInside(path.join(tmp, 'src'), tmp) && !isInside('C:\\outro', tmp));
 });
 t('similaridade de texto', () => { ok(jaccard('usar sqlite local no app', 'usar sqlite local no aplicativo') > 0.5); });
+
+// ---------- fluxo completo com um Claude de mentira ----------
+t('resumo do git em português', () => {
+  eq(gitSummary({ output: '## main...origin/main [ahead 2, behind 1]\n M src/a.js\n?? café.txt\nUU b.js' }), { ok: true, branch: 'main', ahead: 2, behind: 1, count: 3, files: [{ state: 'alterado', path: 'src/a.js' }, { state: 'novo', path: 'café.txt' }, { state: 'em conflito', path: 'b.js' }] });
+  eq(gitSummary({ output: '## No commits yet on master' }).branch, 'master'); eq(gitSummary({ output: 'Esta pasta não é um repositório git.' }).ok, false);
+});
+t('projetos: última conversa com status, ativo padrão e modo econômico que volta ao perfil anterior', () => {
+  const d = new Db(path.join(tmp, 'projetos.db')).open(); const pr = new Projects(d, new Settings(d)); new Skills(d).seed(); const at = (h) => new Date(Date.UTC(2026, 0, 1, h)).toISOString();
+  for (const [n, h] of [['antigo', 1], ['recente', 2]]) d.run('INSERT INTO projects(name, path, created_at, updated_at) VALUES(?, ?, ?, ?)', n, tmp + n, at(h), at(h));
+  const id = pr.active().id; eq(pr.active().name, 'recente', 'sem projeto ativo salvo, usa o mais recente');
+  const conv = (title, h, extra = {}) => d.insert('INSERT INTO conversations(project_id, title, kind, archived, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?)', id, title, extra.kind || 'chat', extra.archived || 0, at(h), at(h));
+  const c = conv('Página inicial', 3); conv('Rotina', 5, { kind: 'agendada' }); conv('Guardada', 6, { archived: 1 });
+  d.run("INSERT INTO runs(conversation_id, project_id, status, started_at) VALUES(?, ?, 'waiting_answer', ?)", c, id, at(3));
+  const p = pr.list().find((x) => x.id === id); eq([p.last_conversation_title, p.last_conversation_status], ['Página inicial', 'waiting_answer']);
+  const custom = d.insert("INSERT INTO profiles(name, created_at) VALUES('Meu', '2026')"); pr.update(id, { profile_id: custom });
+  pr.toggleEconomy(id); eq(pr.get(id).profile_id, pr.ecoProfileId()); pr.toggleEconomy(id); eq(pr.get(id).profile_id, custom);
+  d.close();
+});
+console.log('conversa de ponta a ponta');
+const { EventEmitter } = require('events');
+const { PassThrough } = require('stream');
+const usageEv = { input_tokens: 5, cache_creation_input_tokens: 900, cache_read_input_tokens: 12000, output_tokens: 50 };
+const initEv = (id) => ({ type: 'system', subtype: 'init', session_id: id, model: 'claude-opus-5-5', apiKeySource: 'none' });
+const say = (text, id = 'm') => ({ type: 'assistant', message: { id, usage: usageEv, content: [{ type: 'text', text }] } });
+const done = (id) => ({ type: 'result', is_error: false, num_turns: 1, session_id: id, total_cost_usd: 0.01, result: '', usage: usageEv, permission_denials: [] });
+const ASK = 'Duas escolhas mudam o resultado.\n<claudio-pergunta titulo="Estilo?">\n- Escuro (recomendado)\n- Claro\n</claudio-pergunta>\n<claudio-pergunta titulo="Público?">\n- Equipe\n- Clientes\n</claudio-pergunta>';
+function harness() {
+  const calls = []; const replies = [];
+  const cli = { launcher: {}, spawn(args) {
+    const proc = new EventEmitter(); proc.pid = 0; proc.stdout = new PassThrough(); proc.stderr = new PassThrough(); proc.stdin = new PassThrough();
+    const call = { args, proc, input: '', arg: (n) => args[args.indexOf(n) + 1] }; calls.push(call);
+    proc.stdin.on('data', (d) => { call.input += d; });
+    const r = replies.shift();
+    setTimeout(() => {
+      for (const ev of r.events || []) proc.stdout.write(JSON.stringify(ev) + '\n');
+      if (r.stderr) proc.stderr.write(r.stderr);
+      if (!r.hang) setTimeout(() => proc.emit('close', r.code || 0), 5);
+    }, 5);
+    return proc;
+  } };
+  const notes = [];
+  const runner = new Runner({ db, settings, cli, projects: new Projects(db, settings), brain, skills: new Skills(db), economy, notify: { add: (k, n) => notes.push({ k, ...n }) },
+    usage: { scan: async () => ({}), refreshAccount: async () => null, todayCost: () => 0, recordRateLimit: () => null } });
+  const events = []; runner.on('event', (e) => events.push(e));
+  const finished = () => new Promise((r) => runner.once('finished', r));
+  const run = async (reply, fn) => { replies.push(...[].concat(reply)); const w = finished(); await fn(); return w; };
+  return { runner, calls, notes, events, run };
+}
+async function ta(name, fn) { try { await fn(); pass++; console.log('  ok  ', name); } catch (e) { fail++; console.log('  FALHA', name, '\n       ', e.message); } }
+const lastMsg = (cid, role) => { const m = db.get('SELECT * FROM messages WHERE conversation_id = ? AND role = ? ORDER BY id DESC LIMIT 1', cid, role); return m && { ...m, meta: JSON.parse(m.meta) }; };
+
+await ta('pergunta → clique → constrói na mesma sessão e no mesmo modelo', async () => {
+  const x = harness(); let cid;
+  const f = await x.run({ events: [initEv('s1'), say(ASK), done('s1')] }, async () => { cid = (await x.runner.start({ projectId: pid, prompt: 'quero redesenhar a arquitetura do sistema do zero' })).conversationId; });
+  eq(f.status, 'waiting_answer'); eq(x.calls[0].arg('--model'), 'opus');
+  eq(x.runner.conversation(cid).last_status, 'waiting_answer');
+  ok(x.notes.some((n) => n.title === 'O Claude tem 2 perguntas para você'), 'aviso de pergunta');
+  const a = lastMsg(cid, 'assistant'); eq(a.content, 'Duas escolhas mudam o resultado.'); eq(a.meta.questions.length, 2);
+  db.run('UPDATE conversations SET updated_at = ?, last_context_tokens = 90000 WHERE id = ?', new Date(Date.now() - 5 * 3600e3).toISOString(), cid); // respondeu horas depois
+  const f2 = await x.run({ events: [initEv('s1'), say('Pronto.'), done('s1')] }, () => x.runner.answer(cid, { answers: ['Claro', null], note: 'Use a logo azul' }));
+  eq(f2.status, 'success');
+  const c = x.calls[1];
+  eq(c.arg('--resume'), 's1', 'mesma sessão mesmo com o cache frio'); eq(c.arg('--model'), 'opus', 'não cai para o Haiku'); eq(c.arg('--effort'), 'high');
+  ok(c.input.includes('- Estilo? → Claro') && c.input.includes('- Público? → Decida você') && c.input.includes('Use a logo azul') && c.input.includes('sem novas perguntas'), c.input);
+  const u = lastMsg(cid, 'user'); eq(u.meta.answers, [{ title: 'Estilo?', answer: 'Claro' }, { title: 'Público?', answer: '' }]); ok(!u.content.includes('sem novas perguntas'), 'o usuário não vê a instrução interna');
+  eq(u.meta.route.source, 'auto');
+  let err = ''; try { await x.runner.answer(cid, { answers: ['Escuro'] }); } catch (e) { err = e.message; } ok(/já foram respondidas/.test(err), 'clique duplo não dispara outra tarefa');
+});
+await ta('responder escrevendo também mantém o modelo; escolha manual vence', async () => {
+  const x = harness(); let cid;
+  await x.run({ events: [initEv('s2'), say(ASK), done('s2')] }, async () => { cid = (await x.runner.start({ projectId: pid, prompt: 'redesenhar a arquitetura do zero' })).conversationId; });
+  await x.run({ events: [initEv('s2'), say(ASK), done('s2')] }, () => x.runner.start({ projectId: pid, conversationId: cid, prompt: 'escuro, para a equipe', options: { model: 'auto', effort: 'auto', skillMode: 'inherit', toolsProfile: null } }));
+  eq(x.calls[1].arg('--model'), 'opus');
+  await x.run({ events: [initEv('s2'), say('ok'), done('s2')] }, () => x.runner.start({ projectId: pid, conversationId: cid, prompt: 'escuro', options: { model: 'sonnet' } }));
+  eq(x.calls[2].arg('--model'), 'sonnet');
+});
+await ta('responder só com as próprias palavras não vira "decida você"', async () => {
+  const x = harness(); let cid;
+  await x.run({ events: [initEv('s9'), say(ASK), done('s9')] }, async () => { cid = (await x.runner.start({ projectId: pid, prompt: 'redesenhar a arquitetura do zero' })).conversationId; });
+  await x.run({ events: [initEv('s9'), say('Pronto.'), done('s9')] }, () => x.runner.answer(cid, { answers: [null, null], note: 'escuro, e é para os clientes' }));
+  const sent = x.calls[1].input; ok(sent.includes('escuro, e é para os clientes') && !sent.includes('Decida você') && sent.includes('sem novas perguntas'), sent);
+  const u = lastMsg(cid, 'user'); eq(u.content, 'escuro, e é para os clientes'); eq(u.meta.answers, []);
+});
+await ta('pausar guarda a sessão e continuar retoma dela', async () => {
+  const x = harness(); let r;
+  const f = await x.run({ hang: true, events: [initEv('s3'), say('Comecei.')] }, async () => {
+    r = await x.runner.start({ projectId: pid, prompt: 'crie o módulo de pagamentos' });
+    await new Promise((ok) => setTimeout(ok, 40));
+    eq(x.runner.snapshot(r.conversationId)[0].steps, [{ kind: 'text', text: 'Comecei.' }], 'tela reaberta recebe o que já saiu');
+    await x.runner.cancel(r.runId); x.calls[0].proc.emit('close', 1);
+  });
+  eq(f.status, 'cancelled'); eq(x.runner.conversation(r.conversationId).claude_session_id, 's3');
+  await x.run({ events: [initEv('s3'), say('Fim.'), done('s3')] }, () => x.runner.resume(r.conversationId));
+  eq(x.calls[1].arg('--resume'), 's3'); eq(x.calls[1].arg('--model'), x.calls[0].arg('--model')); eq(lastMsg(r.conversationId, 'system').content, 'Continuar de onde parou');
+});
+await ta('sessão apagada pelo Claude Code: recomeça sozinho com resumo (saída real do CLI)', async () => {
+  const x = harness(); let cid;
+  await x.run({ events: [initEv('velha'), say('Fiz a tela de login.'), done('velha')] }, async () => { cid = (await x.runner.start({ projectId: pid, prompt: 'crie a tela de login' })).conversationId; });
+  const gone = 'No conversation found with session ID: velha';
+  await x.run([{ code: 1, stderr: gone, events: [{ type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 0, session_id: 'falsa', usage: {}, errors: [gone] }] }, { events: [initEv('nova'), say('Ajustei.'), done('nova')] }],
+    () => x.runner.start({ projectId: pid, conversationId: cid, prompt: 'ajuste a cor do botão' }));
+  eq(x.calls.length, 3); ok(!x.calls[2].args.includes('--resume')); ok(x.calls[2].input.includes('Fiz a tela de login.') && x.calls[2].input.includes('ajuste a cor do botão'));
+  eq(x.runner.conversation(cid).claude_session_id, 'nova'); eq(db.get("SELECT COUNT(*) n FROM messages WHERE conversation_id = ? AND role = 'user'", cid).n, 2, 'pedido não duplica');
+});
+await ta('tarefa interrompida por queda do app volta como pausada', async () => {
+  const x = harness(); const c = x.runner.createConversation(pid, 'caiu');
+  db.insert("INSERT INTO runs(conversation_id, project_id, session_id, status, started_at) VALUES(?, ?, 's9', 'running', ?)", c.id, pid, now);
+  x.runner.recoverInterrupted();
+  const r = x.runner.conversation(c.id); eq(r.last_status, 'cancelled'); eq(r.claude_session_id, 's9');
+});
+await ta('texto ao vivo chega agrupado e sem tags', async () => {
+  const x = harness(); const d = (text) => ({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } } });
+  await x.run({ events: [initEv('s5'), ...'Olá mundo <claudio-memoria>x</claudio-memoria>'.split('').map(d), say('Olá mundo'), done('s5')] }, () => x.runner.start({ projectId: pid, prompt: 'oi' }));
+  const deltas = x.events.filter((e) => e.type === 'delta'); ok(deltas.length <= 3, `${deltas.length} eventos`); eq(deltas.map((e) => e.text).join('').trim(), 'Olá mundo');
+});
+t('falhas viram português claro com o botão certo', () => {
+  for (const [txt, kind] of [['Not logged in · Please run /login', 'login'], ["You've hit your session limit", 'limite'], ['API Error: 529 overloaded_error', 'servidor'], ['getaddrinfo ENOTFOUND api.anthropic.com', 'conexao'], ['Prompt is too long', 'conversa_longa'], ['xyz', 'outro']]) eq(explainFailure(txt, 1).kind, kind, txt);
+  eq(explainFailure('erro ao criar a tela de login', 1).kind, 'outro', 'falar de login não é falha de login');
+});
+
+console.log('robô');
+const throws = (f) => { let e = null; try { f(); } catch (x) { e = x; } ok(e, 'deveria recusar'); };
+const dates = await import('../src/renderer/js/pet/dates.js'); const mind = await import('../src/renderer/js/pet/mind.js');
+const at = (s) => { const [d, m, y, h = 12] = s.split(/[/ ]/).map(Number); return new Date(y, m - 1, d, h); };
+const dm = (dt) => `${String(dt.getDate()).padStart(2, '0')}/${String(dt.getMonth() + 1).padStart(2, '0')}`;
+const dateOf = (id, y) => dm(dates.eventsOf(y).find((x) => x.id === id).date);
+t('datas móveis do Brasil batem com o calendário oficial', () => {
+  for (const [id, y, want] of [['pascoa', 2026, '05/04'], ['pascoa', 2027, '28/03'], ['pascoa', 2038, '25/04'], ['sextasanta', 2026, '03/04'], ['carnaval', 2026, '17/02'], ['carnaval', 2027, '09/02'], ['corpus', 2026, '04/06'], ['corpus', 2027, '27/05'],
+    ['maes', 2026, '10/05'], ['maes', 2027, '09/05'], ['pais', 2026, '09/08'], ['pais', 2027, '08/08'], ['blackfriday', 2026, '27/11'], ['blackfriday', 2027, '26/11'], ['programador', 2026, '13/09'], ['programador', 2028, '12/09'], ['primavera', 2026, '22/09'], ['primavera', 2027, '23/09']]) eq(dateOf(id, y), want, `${id} ${y}`);
+});
+t('feriados nacionais são os dez previstos em lei', () => { eq(dates.eventsOf(2026).filter((x) => x.holiday).map((x) => dm(x.date)).sort((a, b) => a.slice(3).localeCompare(b.slice(3)) || a.localeCompare(b)), ['01/01', '03/04', '21/04', '01/05', '07/09', '12/10', '02/11', '15/11', '20/11', '25/12']); });
+t('a data certa vale no dia certo, inclusive na virada do ano', () => {
+  const on = (s, b) => { const e = dates.eventOn(at(s), b); return e && `${e.id}${e.isDay ? '!' : ''}`; };
+  eq(on('30/11/2026'), null); eq(on('01/12/2026'), 'natal'); eq(dates.eventOn(at('13/12/2026')).daysLeft, 12); eq(on('25/12/2026'), 'natal!'); eq(on('26/12/2026'), 'fimdeano!'); eq(on('31/12/2026'), 'anonovo'); eq(on('01/01/2027'), 'anonovo!'); eq(on('02/01/2027'), null);
+  eq(on('14/02/2026'), 'carnaval!', 'sábado de Carnaval já é folia'); eq(on('18/02/2026'), null, 'quarta de cinzas acabou'); eq(on('13/06/2026'), 'junina'); eq(on('12/06/2026'), 'namorados!'); eq(on('07/09/2026'), 'independencia!'); eq(on('20/11/2026'), 'consciencia!');
+  eq(on('10/03/2026', '10-03'), 'aniversario!'); eq(on('25/12/2026', '25-12'), 'aniversario!', 'aniversário vence o Natal'); eq(on('28/02/2027', '29-02'), 'aniversario!', '29/02 em ano comum'); eq(on('29/02/2028', '29-02'), 'aniversario!');
+  const next = dates.upcoming(at('13/12/2026'), 3); eq(next.map((x) => [x.id, x.days]), [['natal', 12], ['anonovo', 19], ['carnaval', 58]]); eq(dates.nextHoliday(at('25/12/2026')).id, 'anonovo');
+});
+t('estações são as do hemisfério sul', () => { eq(['15/01/2026', '15/04/2026', '15/07/2026', '15/10/2026', '28/12/2026'].map((s) => dates.season(at(s))), ['verao', 'outono', 'inverno', 'primavera', 'verao']); });
+t('o robô se veste pela data, respeita o gosto da pessoa e o foco', () => {
+  const cfg = mind.config({ 'mascot.wear': { hat: 'bone', face: 'nerd' } }); const w = (s, o = {}) => mind.outfit(cfg, { now: at(s), ...o });
+  eq([w('13/12/2026').hat, w('13/12/2026').face], ['noel', 'nerd'], 'a data troca só o que precisa'); eq(w('10/03/2026').hat, 'bone'); eq(w('13/12/2026', { focus: true }).hat, 'fone');
+  eq(mind.outfit(mind.config({ 'mascot.festive': false }), { now: at('25/12/2026') }).hat, '', 'datas desligadas'); eq(mind.outfit(mind.config({}), { now: at('15/07/2026') }).neck, 'cachecol', 'inverno');
+});
+t('saudação combina com hora e dia', () => {
+  const g = (s, o) => mind.greeting(mind.config({}), { now: at(s), ...o });
+  eq(g('10/03/2026 4').includes('undefined'), false); eq(g('13/03/2026 9'), 'Bom dia! Sextou.'); eq(g('16/03/2026 12'), 'Boa tarde! Segunda a gente pega leve.'); ok(dates.THEMES.natal.dayLines.includes(g('25/12/2026 9')));
+  for (let i = 0; i < 40; i++) ok(!dates.THEMES.natal.dayLines.includes(g('13/12/2026 9')), 'não deseja feliz Natal antes da hora');
+  for (let d = 0; d < 366; d++) { const now = new Date(2026, 0, 1 + d, 10); const c = mind.config({}); ok(mind.greeting(c, { now }) && mind.smallTalk(c, now) && !/undefined|NaN|numa (domingo|sábado)/.test(mind.countdown(c, now)), `dia ${d}`); ok(mind.idleActs(c, { now }).length > 5); }
+});
+const { Pet, levelOf, xpFor } = src('services/pet'); const petNotes = []; const petEvents = [];
+const newPet = () => { const p = new Pet({ db, settings, notify: { add: (k, n) => petNotes.push([k, n.title, n.body]) }, usage: { accountCurrent: () => ({ session: { pct: 0.7 } }) } }); p.schedule = () => {}; p.onEvent = (e) => petEvents.push(e.type); return p; };
+t('robô: experiência sobe com tarefas e tem teto diário nos carinhos', () => {
+  settings.set('pet.state', {}); const p = newPet(); eq(levelOf(0), 1); eq(levelOf(40), 2); eq(levelOf(39), 1); eq(levelOf(1e9), 30); ok(xpFor(5) > xpFor(4));
+  p.s.xp = 0; const tasks = p.s.tasks; for (let i = 0; i < 4; i++) p.onRun({ status: 'success' }); p.onRun({ status: 'error' }); p.onRun({ status: 'success', scheduleId: 1 });
+  eq([p.state().xp, p.state().level, p.s.tasks - tasks], [40, 2, 4]); ok(petEvents.includes('level'));
+  for (let i = 0; i < 50; i++) p.act('carinho'); eq(p.state().xp, 50, 'carinho para em 10 por dia'); throws(() => p.act('tarefa')); ok(Math.abs(p.state().energy - 0.3) < 1e-9, 'bateria é o que resta do limite');
+  eq(p.act('jogo', { score: 7 }).record, true); eq(p.act('jogo', { score: 3 }).record, false); eq(newPet().state().best, 7, 'fica salvo');
+});
+t('robô: primeiro oi do dia e dias seguidos', () => {
+  const p = newPet(); const y = new Date(); y.setDate(y.getDate() - 1); p.s.lastDay = dates.dayKey(y); p.s.streak = 3;
+  eq([p.hello().first, p.state().streak, p.hello().first], [true, 4, false]); p.s.lastDay = '2020-01-01'; p.hello(); eq(p.state().streak, 1, 'faltou um dia, recomeça');
+});
+t('robô: foco termina e lembrete atrasado avisa', () => {
+  const p = newPet(); petNotes.length = 0; petEvents.length = 0; eq(p.focusStart(25).focus.minutes, 25); p.tick(Date.now() + 24 * 60000); ok(p.s.focus); p.tick(Date.now() + 26 * 60000);
+  eq(p.s.focus, null); eq(p.s.focusDone, 1); ok(petEvents.includes('focus-end')); throws(() => p.remind('', new Date(Date.now() + 1e6))); throws(() => p.remind('x', 'ontem')); throws(() => p.remind('x', new Date(Date.now() - 1)));
+  p.remind('ligar', new Date(Date.now() + 60000)); p.remind('antes', new Date(Date.now() + 30000)); eq(p.s.reminders.map((r) => r.text), ['antes', 'ligar']); eq(newPet().s.reminders.length, 2, 'sobrevive a reinício');
+  p.tick(Date.now() + 3600000); eq(p.s.reminders, []); eq(petNotes.slice(1).map((n) => [n[1], n[2]]), [['Lembrete (atrasado)', 'antes'], ['Lembrete (atrasado)', 'ligar']]); ok(p.report().total >= 0);
+});
 
 db.close();
 fs.rmSync(tmp, { recursive: true, force: true });

@@ -204,8 +204,9 @@ class Scheduler {
     const srId = this.pending.get(runId);
     if (!srId) return;
     this.pending.delete(runId);
-    const map = { success: 'sucesso', error: 'erro', cancelled: 'cancelada', waiting_permission: 'bloqueada' };
-    const detail = status === 'waiting_permission' ? 'O Claude precisou de uma permissão que o agendamento não concede. Abra a conversa para autorizar.' : (error || text || '').slice(0, 4000);
+    const map = { success: 'sucesso', error: 'erro', cancelled: 'cancelada', waiting_permission: 'bloqueada', waiting_answer: 'bloqueada' };
+    const detail = status === 'waiting_permission' ? 'O Claude precisou de uma permissão que o agendamento não concede. Abra a conversa para autorizar.'
+      : status === 'waiting_answer' ? 'O Claude fez perguntas antes de continuar. Abra a conversa para responder.' : (error || text || '').slice(0, 4000);
     this.db.run('UPDATE schedule_runs SET status = ?, finished_at = ?, detail = ? WHERE id = ?', map[status] || status, nowIso(), detail, srId);
     this.emit('schedules-updated');
   }

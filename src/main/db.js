@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const { DatabaseSync, backup: sqliteBackup } = require('node:sqlite');
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 const MIGRATIONS = {
   1: `
@@ -258,6 +258,8 @@ const MIGRATIONS = {
     WHERE builtin = 1 AND tools_profile = 'completo';
   UPDATE profiles SET permission_mode = 'bypassPermissions' WHERE builtin = 1 AND permission_mode = 'default';
   `,
+  // As listas de conversas buscam a última execução de cada uma.
+  3: 'CREATE INDEX IF NOT EXISTS idx_runs_conv ON runs(conversation_id, id);',
 };
 
 class Db {

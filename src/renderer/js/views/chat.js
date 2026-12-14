@@ -1,50 +1,68 @@
-import { h, icon, btn, fmt, mount, menu, modal, confirmDialog, promptDialog, toast, debounce, empty, input, src } from '../ui.js';
-import { state, call, go, on, activeProject } from '../store.js';
+// Conversa com o Claude: mensagens, resposta ao vivo, perguntas clicáveis e o campo de pedido.
+import { h, icon, btn, fmt, mount, menu, modal, confirmDialog, promptDialog, toast, debounce, empty, input } from '../ui.js';
+import { state, call, go, on, activeProject, refreshProjects } from '../store.js';
 import { renderMarkdown } from '../markdown.js';
-import { PHASE, modelLabel, EFFORT_LABEL } from '../widgets.js';
-import { addProject } from '../app.js';
+import { modelLabel, EFFORT_LABEL, convStatus } from '../widgets.js';
+import { addProject, setActive } from '../app.js';
+import { askPanel, pendingAsk } from '../chat/ask.js';
+import { liveRun } from '../chat/live.js';
+import { renderMessage, pausedCard } from '../chat/message.js';
 
-const TOOL_ICON = { lendo: 'file', editando: 'pencil', executando: 'terminal', pesquisando: 'search', skill: 'puzzle', subagente: 'layers', planejando: 'check', ferramenta: 'bolt' };
-const SKILL_MODE = { inherit: 'Do projeto', default: 'Todas', none: 'Nenhuma', selected: 'Selecionadas' };
-const openLink = (url) => call('app:openExternal', { url });
-const stripTags = (t) => String(t).replace(/<\/?claudio-[a-z]+[^>]*>/g, '');
+const PAGE = 60; // mensagens montadas por vez
+const drafts = new Map(); // o que estava escrito em cada conversa
+const onLink = (url) => call('app:openExternal', { url });
 
 export default async function chat(root, params) {
   const offs = [];
   let project = activeProject();
   let convId = params.c ? Number(params.c) : null;
   let conv = null; let messages = []; let convs = []; let showArchived = false; let filter = '';
-  let pendingNew = false;
-  const live = new Map(); // runId -> { steps, text, phase, detail, startedAt }
-  let opts = freshOpts();
-  let preview = null; let brainPreview = null;
+  let pendingNew = false; let shown = PAGE; let opening = 0; let queue = null; let stick = true;
+  const live = new Map(); // runId -> liveRun
+  const nodes = new Map(); // id da mensagem -> elemento
+  let ask = null; let opts = freshOpts(); let preview = null; let brainPreview = null;
 
   function freshOpts() { return { model: 'auto', effort: 'auto', skillMode: 'inherit', skills: null, toolsProfile: null, permissionMode: null, profileId: null }; }
+  const running = () => !!convId && state.activeRuns.some((r) => r.conversationId === convId);
+  const economyOn = () => !!state.ecoProfileId && !!project && project.profile_id === state.ecoProfileId;
 
   // ---------- estrutura ----------
   const listEl = h('div', { class: 'chat-convs' });
   const searchEl = input('', { placeholder: 'Buscar conversa', onInput: (v) => { filter = v.toLowerCase(); renderList(); }, cls: 'chat-search' });
+  const archBtn = btn('', { icon: 'archive', kind: 'ghost', title: 'Mostrar arquivadas', onClick: () => { showArchived = !showArchived; archBtn.classList.toggle('on', showArchived); loadList(); } });
   const aside = h('aside', { class: 'chat-aside' },
-    h('div', { class: 'chat-aside-head' }, h('span', { class: 'eyebrow plain' }, 'Conversas'), h('span', { class: 'sp' }),
-      btn('', { icon: 'archive', kind: 'ghost', size: 'sm', title: 'Mostrar arquivadas', onClick: () => { showArchived = !showArchived; loadList(); } }),
-      btn('Nova', { icon: 'plus', size: 'sm', onClick: () => newConversation() })),
-    searchEl, listEl);
+    h('div', { class: 'chat-aside-head' }, btn('Nova conversa', { icon: 'plus', onClick: () => newConversation() }), archBtn), searchEl, listEl);
   const headEl = h('header', { class: 'chat-head' });
-  const threadEl = h('div', { class: 'thread', role: 'log', 'aria-live': 'polite' });
+  const inner = h('div', { class: 'thread-inner' });
+  const threadEl = h('div', { class: 'thread', role: 'log' }, inner);
+  const downBtn = h('button', { class: 'to-end', hidden: true, title: 'Ir para o fim', 'aria-label': 'Ir para o fim', onclick: () => { stick = true; follow(); } }, icon('chevron-down'));
+  const askEl = h('div', { class: 'ask-slot' });
   const localEl = h('div', { class: 'local-hints' });
-  const ta = h('textarea', { class: 'composer-input', rows: 1, placeholder: 'Peça algo ao Claude neste projeto…  (Enter envia · Shift+Enter quebra linha)', 'aria-label': 'Mensagem' });
+  const ta = h('textarea', { class: 'composer-input', rows: 1, 'aria-label': 'Mensagem' });
   const sendBtn = btn('Enviar', { kind: 'primary', icon: 'send', onClick: () => send() });
-  const stopBtn = btn('Parar', { kind: 'danger', icon: 'stop', onClick: () => stop() });
+  const stopBtn = btn('Pausar', { icon: 'stop', title: 'Pausar a tarefa (Esc)', onClick: () => stop() });
   const chipsEl = h('div', { class: 'composer-chips' });
-  const reasonEl = h('div', { class: 'composer-reason' });
-  const composer = h('div', { class: 'composer' }, h('div', { class: 'composer-box' }, ta, h('div', { class: 'composer-actions' }, stopBtn, sendBtn)), h('div', { class: 'composer-bar' }, chipsEl, reasonEl));
-  const mainEl = h('section', { class: 'chat-main' }, headEl, threadEl, h('div', { class: 'composer-wrap' }, localEl, composer));
-  const body = h('div', { class: 'view-body flush chat' }, aside, mainEl);
-  root.append(body);
+  const composer = h('div', { class: 'composer' }, h('div', { class: 'composer-box' }, ta, h('div', { class: 'composer-actions' }, stopBtn, sendBtn)), chipsEl);
+  const mainEl = h('section', { class: 'chat-main' }, headEl, h('div', { class: 'thread-wrap' }, threadEl, downBtn), h('div', { class: 'composer-wrap' }, askEl, localEl, composer));
+  root.append(h('div', { class: 'view-body flush chat' }, aside, mainEl));
 
-  ta.addEventListener('input', () => { autosize(); schedulePreview(); });
+  ta.addEventListener('input', () => { autosize(); drafts.set(draftKey(), ta.value); if (ask) ask.hold(); else schedulePreview(); });
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
+  const draftKey = () => convId || `novo:${project ? project.id : 0}`;
+  function setText(v) { ta.value = v; if (v) drafts.set(draftKey(), v); else drafts.delete(draftKey()); autosize(); }
   function autosize() { ta.style.height = 'auto'; ta.style.height = Math.min(220, ta.scrollHeight) + 'px'; }
+
+  // Acompanha o fim da conversa enquanto a pessoa não subir para ler.
+  function follow() { if (stick) threadEl.scrollTop = threadEl.scrollHeight; downBtn.hidden = stick; }
+  // Só subir a tela solta o fim; encolher a área (o painel de perguntas abrindo) não conta como rolagem da pessoa.
+  let lastTop = 0;
+  threadEl.addEventListener('scroll', () => {
+    const top = threadEl.scrollTop;
+    if (threadEl.scrollHeight - top - threadEl.clientHeight < 60) stick = true; else if (top < lastTop - 2) stick = false;
+    lastTop = top; downBtn.hidden = stick;
+  }, { passive: true });
+  const grow = new ResizeObserver(follow); grow.observe(inner); grow.observe(threadEl);
+  offs.push(() => grow.disconnect());
 
   // ---------- dados ----------
   async function loadList() {
@@ -53,252 +71,197 @@ export default async function chat(root, params) {
     renderList();
   }
 
+  function clearLive() { for (const l of live.values()) l.stop(); live.clear(); }
+  function reset(id) {
+    opening++; queue = null; convId = id; state.openConversation = id; shown = PAGE; stick = true; opts = freshOpts(); clearLive();
+    return opening;
+  }
+
   async function openConversation(id) {
-    convId = id; live.clear();
+    const turn = reset(id);
     if (!id) { conv = null; messages = []; renderAll(); return; }
+    let snaps = [];
     try {
-      [conv, messages] = await Promise.all([call('conv:get', { conversationId: id }), call('conv:messages', { conversationId: id })]);
-    } catch { conv = null; messages = []; convId = null; }
-    if (conv && project && conv.project_id !== project.id) {
+      // Retrato do que está rodando primeiro; o que chegar depois dele espera na fila até a tela montar.
+      snaps = await call('run:snapshot', { conversationId: id });
+      if (turn !== opening) return;
+      queue = [];
+      const [c, ms] = await Promise.all([call('conv:get', { conversationId: id }), call('conv:messages', { conversationId: id })]);
+      if (turn !== opening) return;
+      conv = c; messages = ms;
+    } catch { if (turn !== opening) return; conv = null; messages = []; }
+    if (!conv) { convId = null; state.openConversation = null; queue = null; renderAll(); return; } // conversa apagada
+    if (!project || conv.project_id !== project.id) {
       const other = state.projects.find((p) => p.id === conv.project_id);
-      if (other) { const { setActive } = await import('../app.js'); await setActive(other.id); project = other; await loadList(); }
+      if (other) { project = other; await setActive(other.id); await loadList(); if (turn !== opening) return; }
     }
-    for (const r of state.activeRuns) if (r.conversationId === convId) live.set(r.runId, { steps: [], text: '', phase: r.phase, detail: r.detail, startedAt: r.startedAt });
+    for (const s of snaps) live.set(s.runId, liveRun(s, { onLink }));
+    const waiting = queue; queue = null;
     renderAll();
-    scrollBottom(true);
+    waiting.forEach(onRun);
   }
 
   function newConversation() {
-    convId = null; conv = null; messages = []; live.clear(); opts = freshOpts();
+    reset(null); conv = null; messages = [];
     if (location.hash.includes('c=')) history.replaceState(null, '', '#/chat');
     renderAll(); ta.focus(); schedulePreview();
   }
 
   // ---------- render ----------
-  function renderAll() { renderList(); renderHead(); renderThread(); renderComposer(); }
+  function renderAll() { setText(drafts.get(draftKey()) || ''); renderList(); renderHead(); renderThread(); renderAsk(); renderComposer(); }
 
   function renderList() {
     if (!project) { mount(listEl); return; }
     const items = convs.filter((c) => !filter || c.title.toLowerCase().includes(filter));
-    const runningIds = new Set(state.activeRuns.map((r) => r.conversationId));
-    mount(listEl, items.length ? items.map((c) => h('button', { class: 'conv-item', 'aria-selected': String(c.id === convId), onclick: () => { go('chat', { c: c.id }); } },
-      h('div', { class: 'conv-title ellipsis' }, c.kind === 'agendada' ? icon('clock', 'i-sm') : null, c.title),
-      h('div', { class: 'conv-meta' },
-        runningIds.has(c.id) ? h('span', { class: 'dot live' }) : c.last_status === 'waiting_permission' ? h('span', { class: 'badge warn' }, 'aguardando') : c.last_status === 'error' ? h('span', { class: 'badge err' }, 'erro') : null,
-        h('span', { class: 'num' }, fmt.rel(c.updated_at)), c.msgs ? h('span', `· ${c.msgs} msg`) : null)))
-      : h('p', { class: 'hint', style: { padding: '8px 10px' } }, showArchived ? 'Nenhuma conversa arquivada.' : filter ? 'Nada encontrado.' : 'Nenhuma conversa ainda.'));
+    const active = new Set(state.activeRuns.map((r) => r.conversationId));
+    mount(listEl, items.length ? items.map((c) => h('button', { class: 'conv-item', 'aria-selected': String(c.id === convId), title: c.title, onclick: () => go('chat', { c: c.id }) },
+      h('div', { class: 'conv-title' }, c.kind === 'agendada' ? icon('clock', 'i-sm') : null, h('span', { class: 'ellipsis' }, c.title)),
+      h('div', { class: 'conv-meta' }, h('span', fmt.rel(c.updated_at)), convStatus(c, { running: active.has(c.id), quiet: true }))))
+      : h('p', { class: 'hint', style: { padding: '8px 10px' } }, showArchived ? 'Nenhuma conversa arquivada.' : filter ? 'Nada encontrado.' : 'As conversas deste projeto aparecem aqui.'));
   }
 
   function cacheInfo() {
     if (!conv || !conv.claude_session_id) return null;
-    const ttl = conv.cache_ttl_min || 5;
-    const left = ttl - (Date.now() - Date.parse(conv.updated_at)) / 60000;
-    return left > 0 ? { warm: true, text: `Cache quente por ~${Math.ceil(left)} min`, tip: 'Continuar agora relê o contexto do cache, que custa 10% do normal.' }
-      : { warm: false, text: 'Cache frio', tip: 'A próxima mensagem recria o contexto da conversa inteira. Para conversas longas, prefira continuar em nova conversa com resumo.' };
+    const left = (conv.cache_ttl_min || 5) - (Date.now() - Date.parse(conv.updated_at)) / 60000;
+    return { warm: left > 0, left: Math.ceil(left) };
   }
 
   function renderHead() {
     if (!project) { mount(headEl); return; }
-    if (!conv) { mount(headEl, h('div', { class: 'chat-title' }, h('h1', 'Nova conversa'), h('span', { class: 'muted small' }, project.name))); return; }
-    const c = cacheInfo();
-    const ctxTok = conv.last_context_tokens || 0;
-    const warnCtx = ctxTok > (state.settings['economy.warnContextTokens'] || 120000);
+    if (!conv) { mount(headEl, h('div', { class: 'chat-title' }, h('h1', { class: 'static' }, 'Nova conversa'), h('span', { class: 'muted small' }, project.name))); return; }
+    const c = cacheInfo(); const long = (conv.last_context_tokens || 0) > (state.settings['economy.warnContextTokens'] || 120000);
     mount(headEl,
       h('div', { class: 'chat-title' }, h('h1', { class: 'ellipsis', title: 'Clique para renomear', onclick: rename }, conv.title),
-        h('div', { class: 'row small muted' },
-          conv.last_model ? h('span', { class: 'chip' }, icon('cpu'), modelLabel(conv.last_model)) : null,
-          c ? h('span', { class: ['chip', c.warm && 'accent'], title: c.tip }, icon('bolt'), c.text) : h('span', { class: 'chip' }, 'Sessão nova'),
-          ctxTok ? h('span', { class: ['chip', warnCtx && 'accent'], title: 'Tokens que cada nova chamada envia nesta conversa (medido na última resposta).' }, icon('layers'), `${fmt.tokens(ctxTok)} por chamada`) : null)),
+        h('div', { class: 'chat-facts' }, h('span', project.name), conv.last_model ? h('span', modelLabel(conv.last_model)) : null,
+          c && c.warm ? h('span', { class: 'good', title: `O Claude ainda tem tudo fresco por uns ${fmt.n(c.left, 'minuto', 'minutos')}. Continuar agora custa 10% do normal.` }, icon('bolt', 'i-sm'), 'Contexto pronto') : null,
+          long ? h('span', { class: 'attn', title: `Cada mensagem reenvia ${fmt.tokens(conv.last_context_tokens)} tokens de conversa.` }, icon('layers', 'i-sm'), 'Conversa longa') : null)),
       h('div', { class: 'row' },
-        btn('Continuar em nova conversa', { kind: warnCtx ? '' : 'ghost', size: 'sm', icon: 'refresh', title: 'Abre uma conversa nova levando um resumo local (sem custo) desta', onClick: continueFresh }),
+        long ? btn('Continuar em conversa nova', { size: 'sm', icon: 'refresh', title: 'Leva um resumo do que foi feito e gasta menos', onClick: continueFresh }) : null,
         btn('', { kind: 'ghost', size: 'sm', icon: 'more', title: 'Mais ações', onClick: (e) => menu(e.currentTarget, [
           { label: 'Renomear', icon: 'pencil', onClick: rename },
+          { label: 'Continuar em conversa nova', sub: 'Leva um resumo desta, sem gastar', icon: 'refresh', onClick: continueFresh },
           { label: conv.archived ? 'Desarquivar' : 'Arquivar', icon: 'archive', onClick: archive },
           { sep: true },
           { label: 'Apagar conversa', icon: 'trash', onClick: remove },
         ], { align: 'right' }) })));
   }
 
+  const actions = { retry, resume, continueFresh, authorize };
+  const lastSpoken = () => [...messages].reverse().find((m) => m.role !== 'local');
+  function messageNode(m) { const el = renderMessage(m, { last: m === lastSpoken() && !live.size, actions, onLink }); nodes.set(m.id, el); return el; }
+
   function renderThread() {
+    nodes.clear();
     if (!project) {
-      mount(threadEl, empty({ center: true, title: 'Nenhum projeto ativo', text: 'O chat trabalha sempre dentro da pasta de um projeto.', action: btn('Adicionar projeto', { kind: 'primary', icon: 'plus', onClick: addProject }) }));
+      mount(inner, empty({ center: true, title: 'Escolha a pasta de um projeto', text: 'O Claude trabalha sempre dentro da pasta de um projeto seu.', action: btn('Escolher pasta', { kind: 'primary', icon: 'folder', onClick: addProject }) }));
       return;
     }
-    const nodes = messages.map(renderMessage);
-    for (const [runId, l] of live) nodes.push(renderLive(runId, l));
-    if (!messages.length && !live.size) nodes.push(renderStarter());
-    mount(threadEl, h('div', { class: 'thread-inner' }, nodes));
+    if (!messages.length && !live.size) { mount(inner, renderStarter()); return; }
+    const from = Math.max(0, messages.length - shown); const last = lastSpoken();
+    // App fechado no meio da tarefa: não há resposta do Claude, mas dá para continuar.
+    const paused = conv && conv.last_status === 'cancelled' && !live.size && last && last.role !== 'assistant';
+    mount(inner, from ? h('button', { class: 'older', onclick: showOlder }, `Mostrar ${fmt.n(Math.min(PAGE, from), 'mensagem anterior', 'mensagens anteriores')}`) : null,
+      messages.slice(from).map(messageNode), paused ? pausedCard(actions) : null, [...live.values()].map((l) => l.el));
+    follow();
+  }
+  function showOlder() {
+    const fromEnd = threadEl.scrollHeight - threadEl.scrollTop;
+    stick = false; shown += PAGE; renderThread();
+    threadEl.scrollTop = threadEl.scrollHeight - fromEnd;
+  }
+  // Entra só a mensagem nova; a anterior é refeita porque deixa de ser a última (perde os botões).
+  function addMessage(m) {
+    if (messages.some((x) => x.id === m.id)) return;
+    const prev = lastSpoken(); messages.push(m); shown++;
+    if (messages.length === 1) { renderThread(); return; }
+    const old = prev && nodes.get(prev.id); if (old) old.replaceWith(messageNode(prev));
+    const first = [...live.values()][0];
+    inner.insertBefore(messageNode(m), first ? first.el : null);
   }
 
   function renderStarter() {
-    const starters = [
-      ['Explique a arquitetura deste projeto em poucos parágrafos.', 'Pergunta simples: vai para o modelo econômico.'],
-      ['Revise as alterações ainda não commitadas e aponte problemas.', 'Leitura e análise.'],
-      ['Quais funcionalidades estão pendentes segundo o cérebro do projeto?', 'Usa a memória local do projeto.'],
-    ];
-    return h('div', { class: 'starter' },
-      h('div', { class: 'eyebrow plain' }, project.name),
-      h('h2', 'O que vamos fazer?'),
-      h('p', { class: 'muted' }, 'O CLAUDIO escolhe o modelo, entrega ao Claude só as notas do cérebro que importam para o pedido e mantém o trabalho dentro da pasta do projeto.'),
-      h('div', { class: 'starter-list' }, starters.map(([t, d]) => h('button', { class: 'starter-item', onclick: () => { ta.value = t; autosize(); schedulePreview(); ta.focus(); } }, h('span', t), h('small', d)))));
+    const items = [['Quero criar ', 'Criar algo novo', 'O Claude pergunta o que importa e depois constrói.'],
+      ['Explique como este projeto funciona, em poucos parágrafos.', 'Entender o projeto', 'O que existe e como as partes se ligam.'],
+      ['Revise as alterações que ainda não foram salvas no git e aponte problemas.', 'Revisar o que mudou', 'Lê as alterações e aponta o que pode dar errado.'],
+      ['O que ficou pendente neste projeto, segundo o cérebro?', 'Ver o que falta', 'Usa as notas guardadas das conversas anteriores.']];
+    return h('div', { class: 'starter' }, h('h2', 'O que vamos fazer?'),
+      h('p', { class: 'muted' }, 'Escreva do seu jeito. Se algo importante ficar em aberto, o Claude pergunta antes de construir e você responde clicando.'),
+      h('div', { class: 'starter-list' }, items.map(([t, title, d]) => h('button', { class: 'starter-item', onclick: () => { setText(t); schedulePreview(); ta.focus(); ta.setSelectionRange(t.length, t.length); } }, h('b', title), h('small', d)))));
   }
 
-  function renderMessage(m) {
-    const meta = m.meta || {};
-    if (m.role === 'user') {
-      const r = meta.route;
-      return h('article', { class: 'msg user' },
-        h('div', { class: 'msg-head' }, h('b', 'Você'), h('span', { class: 'muted num' }, fmt.time(m.created_at))),
-        h('div', { class: 'msg-text selectable' }, m.content),
-        r ? h('div', { class: 'msg-route' }, icon('cpu', 'i-sm'), h('span', { class: 'ellipsis', title: r.reason }, r.reason),
-          meta.context && meta.context.notes && meta.context.notes.length ? h('span', { class: 'chip', title: meta.context.notes.map((n) => n.title).join('\n') }, icon('brain'), `${meta.context.notes.length} nota(s) · ~${fmt.int(meta.context.tokens)} tok${meta.context.reused ? ' novas' : ''}`) : null,
-          meta.resumed ? h('span', { class: 'chip', title: 'Mesma sessão do Claude Code; o contexto anterior vem do cache.' }, 'continuação') : null) : null);
-    }
-    if (m.role === 'system') return h('div', { class: 'msg system' }, icon('shield', 'i-sm'), h('span', m.content), h('span', { class: 'muted num' }, fmt.time(m.created_at)));
-    if (m.role === 'local') return h('article', { class: 'msg local' }, h('div', { class: 'msg-head' }, h('b', 'CLAUDIO'), h('span', { class: 'badge ok' }, '0 tokens'), h('span', { class: 'muted num' }, fmt.time(m.created_at))), renderMarkdown(m.content, { onLink: openLink }));
-    // assistant
-    const status = meta.status;
-    const parts = [h('div', { class: 'msg-head' }, h('b', 'Claude'), meta.model ? h('span', { class: 'muted' }, modelLabel(meta.model)) : null, h('span', { class: 'muted num' }, fmt.time(m.created_at)))];
-    if (meta.steps && meta.steps.some((s) => s.kind === 'tool')) parts.push(renderSteps(meta.steps, false));
-    if (m.content) parts.push(renderMarkdown(m.content, { onLink: openLink }));
-    if (meta.questions && meta.questions.length) parts.push(renderQuestions(m));
-    if (status === 'waiting_permission') parts.push(renderPermission(m));
-    if (status === 'error') parts.push(h('div', { class: 'note warn' }, icon('alert'), h('div', { class: 'grow' }, h('b', 'A tarefa terminou com erro. '), meta.error || ''),
-      h('div', { class: 'row' }, btn('Tentar de novo', { size: 'sm', onClick: () => retry(false) }), btn('Com modelo mais forte', { size: 'sm', onClick: () => retry(true) }))));
-    if (status === 'cancelled') parts.push(h('div', { class: 'note' }, icon('stop'), 'Interrompida por você.'));
-    if (meta.suggested && meta.suggested.length) parts.push(renderSuggested(meta.suggested));
-    if (meta.filesEdited && meta.filesEdited.length) parts.push(h('div', { class: 'msg-files' }, icon('pencil', 'i-sm'), h('span', { class: 'muted' }, 'Alterou: '), meta.filesEdited.slice(0, 8).map((f) => h('code', f)), meta.filesEdited.length > 8 ? ` +${meta.filesEdited.length - 8}` : ''));
-    if (meta.usage) {
-      const u = meta.usage;
-      parts.push(h('div', { class: 'msg-meta num' },
-        h('span', { title: 'Entrada + cache criado + cache lido' }, `${fmt.tokens(u.input + u.cacheCreate + u.cacheRead)} entrada`),
-        h('span', `${fmt.tokens(u.output)} saída`),
-        u.cacheRead ? h('span', { title: 'Lido do cache (10% do custo)' }, `${fmt.tokens(u.cacheRead)} do cache`) : null,
-        meta.durationMs ? h('span', fmt.dur(meta.durationMs)) : null,
-        meta.costUsd != null ? h('span', { title: 'Valor que o próprio Claude Code calcula como equivalente em API. A assinatura não cobra por token.' }, `${fmt.usd(meta.costUsd)} equiv.`) : null,
-        meta.waste ? h('button', { class: 'linkish', onclick: () => go('economia') }, `${meta.waste} desperdício(s)`) : null));
-    }
-    return h('article', { class: ['msg', 'assistant', status === 'error' && 'is-error'] }, parts);
+  // ---------- perguntas ----------
+  function renderAsk() {
+    const p = conv && !running() && !live.size ? pendingAsk(messages) : null;
+    if (p && ask && ask.id === p.id) return;
+    if (ask) ask.hold();
+    ask = p ? askPanel({ ...p, submit: ((id) => (answers) => sendAnswers(id, answers))(convId) }) : null;
+    mount(askEl, ask ? ask.el : null); mainEl.classList.toggle('asking', !!ask);
+    if (ask && !ta.value.trim()) ask.focus();
+  }
+  async function sendAnswers(id, answers) {
+    const note = id === convId ? ta.value.trim() : '';
+    stick = true;
+    await call('run:answer', { conversationId: id, answers, note, options: opts });
+    drafts.delete(id);
+    if (note && id === convId) setText('');
   }
 
-  function renderSteps(steps, open) {
-    const tools = steps.filter((s) => s.kind === 'tool');
-    const count = (ph) => tools.filter((t) => t.phase === ph).length;
-    const summary = [count('lendo') && `${count('lendo')} leitura(s)`, count('editando') && `${count('editando')} edição(ões)`, count('executando') && `${count('executando')} comando(s)`, count('skill') && `${count('skill')} skill(s)`]
-      .filter(Boolean).join(' · ') || `${tools.length} etapa(s)`;
-    const failed = tools.filter((t) => t.ok === false).length;
-    const det = h('details', { class: 'steps', open: open || null },
-      h('summary', icon('chevron-right', 'i-sm caret'), h('span', `${tools.length} etapa(s): ${summary}`), failed ? h('span', { class: 'badge warn' }, `${failed} recusada(s)/falha(s)`) : null),
-      h('ol', { class: 'steps-list' }, tools.map((t) => h('li', { class: ['step', t.ok === false && 'fail', t.ok == null && 'pending'] },
-        icon(TOOL_ICON[t.phase] || 'bolt', 'i-sm'), h('span', { class: 'step-label' }, t.label), t.target ? h('code', { class: 'ellipsis', title: t.target }, t.target) : null,
-        t.ok == null ? h('span', { class: 'spinner' }) : t.ok === false ? icon('x', 'i-sm') : null))));
-    return det;
-  }
-
-  function renderLive(runId, l) {
-    const ph = PHASE[l.phase] || PHASE.pensando;
-    const tools = l.steps.filter((s) => s.kind === 'tool');
-    const elapsed = h('span', { class: 'num muted', dataset: { since: l.startedAt } }, fmt.dur(Date.now() - Date.parse(l.startedAt)));
-    return h('article', { class: 'msg assistant live', dataset: { run: runId } },
-      h('div', { class: 'msg-head' }, h('b', 'Claude'), h('span', { class: `phase tone-${ph.tone}` }, h('span', { class: 'phase-led' }),
-        h('span', { class: 'phase-detail ellipsis' }, l.detail && !['pensando', 'escrevendo', 'finalizando'].includes(l.phase) ? l.detail : ph.label)), elapsed),
-      h('ol', { class: 'phase-track', 'aria-label': 'Etapas' }, ['pensando', 'lendo', 'editando', 'executando', 'finalizando'].map((p) => h('li', { class: [l.seen && l.seen.has(p) && 'seen', l.phase === p && 'now'] }, PHASE[p].label))),
-      tools.length ? renderSteps(l.steps, true) : null,
-      l.steps.filter((s) => s.kind === 'text').length ? renderMarkdown(stripTags(l.steps.filter((s) => s.kind === 'text').map((s) => s.text).join('\n\n')), { onLink: openLink }) : null,
-      l.text ? h('div', { class: 'live-text selectable' }, stripTags(l.text), h('span', { class: 'caret-blink' })) : null);
-  }
-
-  // Perguntas de alinhamento: a recomendada já vem marcada; um clique responde e o Claude segue construindo.
-  function renderQuestions(m) {
-    const qs = m.meta.questions;
-    const open = messages.length && messages[messages.length - 1].id === m.id;
-    const picks = qs.map((q) => Math.max(0, q.options.findIndex((o) => o.recommended)));
-    const box = h('div', { class: ['ask', !open && 'done'] });
-    const answer = (decide) => {
-      const lines = decide ? ['Decida você o que ficar em aberto e construa.']
-        : ['Respostas:', ...qs.map((q, i) => `- ${q.title} ${q.options[picks[i]].label}`)];
-      const extra = ta.value.trim();
-      ta.value = lines.join('\n') + (extra ? `\n\n${extra}` : '');
-      send();
-    };
-    const draw = () => mount(box,
-      h('div', { class: 'ask-head' }, icon('chat'), h('b', 'Antes de construir'), h('span', { class: 'muted small' }, open ? 'Escolha e o Claude segue sem perguntar mais.' : 'Respondida.')),
-      qs.map((q, qi) => h('div', { class: 'ask-q', role: 'radiogroup', 'aria-label': q.title }, h('div', { class: 'ask-title' }, q.title),
-        h('div', { class: 'ask-opts' }, q.options.map((o, oi) => h('button', { class: ['ask-opt', picks[qi] === oi && 'on'], role: 'radio', 'aria-checked': String(picks[qi] === oi), disabled: !open || null,
-          onclick: () => { picks[qi] = oi; draw(); } }, h('span', o.label), o.recommended ? h('small', 'recomendado') : null))))),
-      open ? h('div', { class: 'row-wrap' }, btn('Responder e construir', { kind: 'primary', icon: 'play', onClick: () => answer(false) }),
-        btn('Decida você', { kind: 'ghost', onClick: () => answer(true) }), h('span', { class: 'hint' }, 'O que você escrever na caixa de mensagem vai junto.')) : null);
-    draw();
-    return box;
-  }
-
-  function renderPermission(m) {
-    const denials = (m.meta.denials || []).filter((d) => d.rule);
-    const blockedSkills = (m.meta.denials || []).filter((d) => !d.rule);
-    const checks = denials.map((d) => ({ d, el: h('input', { type: 'checkbox', checked: true }) }));
-    const box = h('div', { class: 'perm' },
-      h('div', { class: 'perm-head' }, icon('lock'), h('b', 'Aguardando autorização'), h('span', { class: 'muted small' }, 'O Claude tentou usar ferramentas que precisam da sua permissão.')),
-      denials.length ? h('div', { class: 'perm-list' }, checks.map(({ d, el }) => h('label', { class: 'perm-item' }, el, h('span', { class: 'badge' }, d.tool), h('code', { class: 'ellipsis', title: d.target }, d.target || d.rule)))) : null,
-      blockedSkills.length ? h('p', { class: 'hint' }, `Skill bloqueada pela seleção desta tarefa: ${blockedSkills.map((b) => b.target).join(', ')}. Para liberar, escolha as skills no seletor abaixo e peça de novo.`) : null,
-      denials.length ? h('div', { class: 'row-wrap' },
-        btn('Permitir e continuar', { kind: 'primary', icon: 'play', onClick: () => authorize(checks, false) }),
-        btn('Permitir sempre neste projeto', { onClick: () => authorize(checks, true) }),
-        h('span', { class: 'hint' }, 'Edições e comandos ficam restritos à pasta do projeto e aos diretórios autorizados.')) : null);
-    return box;
-  }
-
-  function renderSuggested(list) {
-    return h('div', { class: 'suggested' }, h('div', { class: 'row small' }, icon('brain', 'i-sm'), h('b', 'Aprendizados sugeridos para o cérebro'), h('span', { class: 'muted' }, 'ficam fora do contexto até você aprovar')),
-      list.map((s) => {
-        const row = h('div', { class: 'sugg-item' }, h('span', { class: 'grow' }, s.title),
-          btn('Aprovar', { size: 'sm', onClick: async () => { await call('brain:update', { memoryId: s.id, patch: { status: 'ativa' } }); row.replaceChildren(h('span', { class: 'muted small' }, `Aprovada: ${s.title}`)); } }),
-          btn('Descartar', { size: 'sm', kind: 'ghost', onClick: async () => { await call('brain:remove', { memoryId: s.id }); row.remove(); } }));
-        return row;
-      }));
-  }
-
-  // ---------- composer ----------
+  // ---------- campo de pedido ----------
   const schedulePreview = debounce(runPreview, 320);
   async function runPreview() {
     if (!project) return;
-    const prompt = ta.value.trim();
+    const prompt = ta.value.trim(); const turn = opening;
     try {
-      [preview, brainPreview] = await Promise.all([
+      const [p, b] = await Promise.all([
         call('run:preview', { projectId: project.id, prompt: prompt || 'conversa', options: opts, conversationId: convId }, { quiet: true }),
         prompt ? call('brain:preview', { projectId: project.id, prompt, conversationId: convId }, { quiet: true }) : null,
       ]);
+      if (turn !== opening) return;
+      preview = p; brainPreview = b;
     } catch { return; }
     renderComposer();
   }
 
   function renderComposer() {
-    const running = convId && [...state.activeRuns].some((r) => r.conversationId === convId);
-    stopBtn.hidden = !running; sendBtn.hidden = !!running;
-    ta.disabled = !project;
-    if (!project || !preview) { mount(chipsEl); mount(reasonEl); mount(localEl); return; }
-    const p = preview;
-    const lists = state.lists;
-    const modelChip = h('button', { class: ['chip', opts.model === 'auto' && 'accent'], onclick: (e) => modelMenu(e.currentTarget) }, icon('cpu'),
-      opts.model === 'auto' ? ['Auto: ', h('b', modelLabel(p.route.model))] : h('b', modelLabel(opts.model)), ` · ${EFFORT_LABEL[p.route.effort] || p.route.effort}`, icon('chevron-down'));
-    const skillChip = h('button', { class: 'chip', onclick: (e) => skillsMenu(e.currentTarget), title: p.selected && p.selected.length ? p.selected.join(', ') : '' }, icon('puzzle'),
-      'Skills: ', h('b', p.skillMode === 'none' ? 'nenhuma' : p.skillMode === 'selected' ? `${p.selected.length} selecionada(s)` : 'todas'), icon('chevron-down'));
-    const toolChip = h('button', { class: 'chip', onclick: (e) => simpleMenu(e.currentTarget, 'toolsProfile', Object.entries(lists.tools).map(([k, v]) => ({ value: k, label: v.label, sub: v.tools ? (v.tools.length ? v.tools.join(', ') : 'Sem ferramentas: o menor contexto possível') : 'Inclui terminal (com autorização)' }))) }, icon('terminal'), h('b', (lists.tools[p.toolsProfile] || {}).label || p.toolsProfile), icon('chevron-down'));
-    const permChip = h('button', { class: 'chip', onclick: (e) => simpleMenu(e.currentTarget, 'permissionMode', [
-      { value: 'bypassPermissions', label: 'Autônomo', sub: 'Faz tudo sem perguntar; só para no que não tem volta (force push, reset --hard, apagar tudo)' },
-      { value: 'default', label: 'Pedir autorização', sub: 'Edições e comandos param e esperam você liberar' },
-      { value: 'acceptEdits', label: 'Aceitar edições', sub: 'Edita arquivos do projeto sem perguntar; comandos ainda pedem' },
-      { value: 'plan', label: 'Somente planejar', sub: 'Não altera nada; devolve um plano' }]) }, icon('lock'), h('b', lists.permissions[p.permissionMode] || p.permissionMode), icon('chevron-down'));
-    const notes = brainPreview ? brainPreview.notes : [];
-    const ctxChip = h('button', { class: 'chip', onclick: () => contextModal(), title: 'Notas do cérebro que vão junto com este pedido' }, icon('brain'), notes.length ? [h('b', `${notes.length} nota(s)`), ` · ~${fmt.int(brainPreview.tokens)} tok`] : 'Sem notas extras');
-    const profiles = state.profilesCache || [];
-    const profChip = h('button', { class: 'chip', onclick: (e) => profileMenu(e.currentTarget), title: 'Perfil de trabalho' }, icon('layers'), h('b', p.profile ? p.profile.name : 'Sem perfil'), icon('chevron-down'));
-    mount(chipsEl, modelChip, skillChip, toolChip, permChip, ctxChip, profiles ? profChip : null);
-    mount(reasonEl, h('span', { class: 'ellipsis', title: p.route.reason }, p.route.reason));
+    const busy = running();
+    stopBtn.hidden = !busy; sendBtn.hidden = busy; ta.disabled = !project;
+    ta.placeholder = busy ? 'O Claude está trabalhando. Se quiser, já escreva o próximo pedido.' : ask ? 'Ou responda com suas palavras…' : conv ? 'Escreva a próxima mensagem…' : 'O que você quer fazer?  (Enter envia)';
+    if (!project || !preview || ask) { mount(chipsEl); mount(localEl); return; }
+    const p = preview; const lists = state.lists;
+    const changed = [opts.skillMode !== 'inherit', opts.toolsProfile, opts.profileId].filter(Boolean).length;
+    mount(chipsEl,
+      h('button', { class: 'chip', title: p.route.reason, onclick: (e) => modelMenu(e.currentTarget) }, icon('cpu'), opts.model === 'auto' ? ['Automático: ', h('b', modelLabel(p.route.model))] : h('b', modelLabel(opts.model)), opts.effort !== 'auto' ? ` · esforço ${EFFORT_LABEL[opts.effort]}` : null, icon('chevron-down')),
+      h('button', { class: 'chip', title: 'O quanto o Claude pode fazer sem pedir', onclick: (e) => simpleMenu(e.currentTarget, 'permissionMode', [
+        { value: 'bypassPermissions', label: 'Autônomo', sub: 'Faz tudo sem pedir; só para no que não tem volta (apagar tudo, reescrever o histórico do git)' },
+        { value: 'default', label: 'Pedir autorização', sub: 'Edições e comandos esperam você liberar' },
+        { value: 'acceptEdits', label: 'Aceitar edições', sub: 'Edita arquivos do projeto sem pedir; comandos ainda pedem' },
+        { value: 'plan', label: 'Somente planejar', sub: 'Não altera nada; devolve um plano' }]) }, icon('lock'), h('b', lists.permissions[p.permissionMode] || p.permissionMode), icon('chevron-down')),
+      h('button', { class: ['chip', changed && 'accent'], title: 'Economia, ferramentas, skills, perfil e notas', onclick: (e) => adjustMenu(e.currentTarget) }, icon('gear'), 'Ajustes', changed ? h('b', `(${changed})`) : null, icon('chevron-down')),
+      economyOn() ? h('span', { class: 'chip eco', title: 'Menos contexto e só leitura e edição. Desligue em Ajustes.' }, icon('leaf'), 'Econômico') : null);
     const c = cacheInfo();
-    const manualSwitch = c && c.warm && ((opts.model !== 'auto' && conv.last_model && !conv.last_model.includes(opts.model)) || opts.toolsProfile || (opts.skillMode && opts.skillMode !== 'inherit'));
+    const reread = c && c.warm && ((opts.model !== 'auto' && conv.last_model && !conv.last_model.includes(opts.model)) || changed);
     mount(localEl,
-      manualSwitch ? h('span', { class: 'badge warn', title: 'O cache é por modelo e por conjunto de ferramentas.' }, icon('alert', 'i-sm'), ` Trocar modelo, ferramentas ou skills agora recria ~${fmt.tokens(conv.last_context_tokens)} tokens de contexto`) : null,
-      (p.local || []).length ? [h('span', { class: 'muted small' }, icon('bolt', 'i-sm'), ' Dá para fazer sem IA:'), p.local.map((a) => btn(a.label, { size: 'sm', onClick: () => localAction(a.id) }))] : null);
+      reread ? h('span', { class: 'badge warn', title: `O contexto pronto vale por modelo e por conjunto de ferramentas (${fmt.tokens(conv.last_context_tokens)} tokens).` }, 'Esta troca faz o Claude reler a conversa e gasta mais desta vez') : null,
+      !busy && (p.local || []).length ? [h('span', { class: 'muted small' }, 'Dá para fazer sem gastar:'), p.local.map((a) => btn(a.label, { size: 'sm', icon: 'bolt', onClick: () => localAction(a.id) }))] : null);
+  }
+
+  function adjustMenu(anchor) {
+    const p = preview; const tools = state.lists.tools; const notes = brainPreview ? brainPreview.notes : [];
+    menu(anchor, [
+      { label: 'Modo econômico', sub: 'Menos contexto e só leitura e edição, em todo o projeto', checked: economyOn(), onClick: toggleEconomy },
+      { sep: true },
+      { label: 'Ferramentas', sub: (tools[p.toolsProfile] || {}).label || p.toolsProfile, icon: 'terminal', onClick: () => simpleMenu(anchor, 'toolsProfile', Object.entries(tools).map(([k, v]) => ({ value: k, label: v.label, sub: v.tools ? (v.tools.length ? v.tools.join(', ') : 'Só conversa: o menor gasto possível') : 'Inclui terminal' }))) },
+      { label: 'Skills', sub: p.skillMode === 'none' ? 'Nenhuma' : p.skillMode === 'selected' ? p.selected.join(', ') : 'Todas', icon: 'puzzle', onClick: () => skillsMenu(anchor) },
+      { label: 'Perfil de trabalho', sub: p.profile ? p.profile.name : 'Nenhum', icon: 'layers', onClick: () => profileMenu(anchor) },
+      { label: 'Notas do cérebro', sub: notes.length ? `${fmt.n(notes.length, 'nota vai', 'notas vão')} junto com este pedido` : 'Escolhidas conforme o pedido', icon: 'brain', onClick: contextModal },
+    ], { width: 340 });
+  }
+  async function toggleEconomy() {
+    try {
+      await call('projects:toggleEconomy', { projectId: project.id });
+      await refreshProjects(); project = activeProject();
+      toast(economyOn() ? 'Modo econômico ligado neste projeto' : 'Modo econômico desligado'); runPreview();
+    } catch { /* exibido */ }
   }
 
   function modelMenu(anchor) {
@@ -356,23 +319,25 @@ export default async function chat(root, params) {
   // ---------- ações ----------
   async function send() {
     const prompt = ta.value.trim();
-    if (!prompt || !project) return;
-    if (convId && state.activeRuns.some((r) => r.conversationId === convId)) return;
-    sendBtn.disabled = true;
-    pendingNew = !convId;
+    if (!project || !prompt || sendBtn.disabled) return;
+    if (running()) { toast('O Claude ainda está trabalhando. Espere terminar ou pause para enviar.', 'info'); return; }
+    sendBtn.disabled = true; stick = true;
     try {
+      if (ask) { const a = ask; a.hold(); await sendAnswers(convId, a.picks()); a.forget(); return; }
+      pendingNew = !convId;
+      const key = draftKey();
       const r = await call('run:start', { projectId: project.id, conversationId: convId, prompt, options: opts });
-      ta.value = ''; autosize();
+      drafts.delete(key); setText('');
       // A escolha manual vale para esta mensagem; depois o automático assume e mantém o modelo enquanto
       // o cache quente compensar, sem prender a conversa inteira no mais caro.
       opts = { ...opts, model: 'auto', effort: 'auto' };
       if (r.conversationId) {
-        convId = r.conversationId;
+        convId = r.conversationId; state.openConversation = convId;
         if (!location.hash.includes(`c=${convId}`)) history.replaceState(null, '', `#/chat?c=${convId}`);
         if (!conv) conv = await call('conv:get', { conversationId: convId });
         loadList(); renderHead();
       }
-    } catch { /* erro já exibido */ }
+    } catch { /* erro já exibido; o texto continua no campo */ }
     finally { sendBtn.disabled = false; pendingNew = false; renderComposer(); }
   }
 
@@ -380,29 +345,34 @@ export default async function chat(root, params) {
     const r = state.activeRuns.find((x) => x.conversationId === convId);
     if (r) await call('run:cancel', { runId: r.runId });
   }
+  async function resume() { stick = true; try { await call('run:resume', { conversationId: convId }); } catch { /* exibido */ } }
 
-  async function retry(stronger) {
+  async function retry({ stronger = false, model = null } = {}) {
     const lastUser = [...messages].reverse().find((m) => m.role === 'user');
     if (!lastUser) return;
-    try { await call('run:start', { projectId: project.id, conversationId: convId, prompt: lastUser.content, options: { ...opts, escalate: !!stronger } }); } catch { /* exibido */ }
+    if (lastUser.meta && lastUser.meta.answers && !stronger && !model) { resume(); return; } // já foi tudo combinado: só continuar
+    stick = true;
+    try { await call('run:start', { projectId: project.id, conversationId: convId, prompt: lastUser.content, options: { ...opts, ...(model ? { model } : {}), escalate: stronger } }); } catch { /* exibido */ }
   }
 
-  async function authorize(checks, always) {
-    const rules = checks.filter((c) => c.el.checked).map((c) => c.d.rule);
+  async function authorize(rules, always) {
     if (!rules.length) { toast('Marque ao menos uma permissão', 'warn'); return; }
     if (always) {
-      const ok = await confirmDialog({ title: 'Permitir sempre neste projeto?', message: 'Estas regras passam a valer para todas as próximas tarefas deste projeto. Você pode removê-las em Projetos › Permissões.', confirmLabel: 'Permitir sempre', details: h('div', { class: 'ctx-list' }, rules.map((r) => h('code', r))) });
+      const ok = await confirmDialog({ title: 'Permitir sempre neste projeto?', message: 'Estas regras passam a valer para todas as próximas tarefas deste projeto. Você pode removê-las em Projetos › Ajustes.', confirmLabel: 'Permitir sempre', details: h('div', { class: 'ctx-list' }, rules.map((r) => h('code', r))) });
       if (!ok) return;
     }
+    stick = true;
     try { await call('run:authorize', { conversationId: convId, rules, always }); } catch { /* exibido */ }
   }
 
   async function localAction(id) {
     try {
       const r = await call('local:action', { projectId: project.id, conversationId: convId, action: id });
-      if (r.message) { messages.push({ ...r.message, meta: r.message.meta || {} }); renderThread(); scrollBottom(true); }
+      setText(''); stick = true;
+      if (r.message) addMessage({ ...r.message, meta: r.message.meta || {} });
+      else if (r.output) modal({ title: r.title, wide: true, body: renderMarkdown(r.plain ? r.output : '```\n' + r.output + '\n```', { onLink }) });
       else toast(r.title);
-      ta.value = ''; autosize(); runPreview();
+      runPreview();
     } catch { /* exibido */ }
   }
 
@@ -412,83 +382,78 @@ export default async function chat(root, params) {
     conv = await call('conv:rename', { conversationId: convId, title: t });
     renderHead(); loadList();
   }
-  async function archive() { await call('conv:archive', { conversationId: convId, archived: !conv.archived }); toast(conv.archived ? 'Conversa desarquivada' : 'Conversa arquivada'); newConversation(); loadList(); }
+  async function archive() {
+    const was = conv.archived;
+    await call('conv:archive', { conversationId: convId, archived: !was });
+    toast(was ? 'Conversa desarquivada' : 'Conversa arquivada'); newConversation(); loadList();
+  }
   async function remove() {
-    if (!(await confirmDialog({ title: 'Apagar esta conversa?', message: 'As mensagens somem do CLAUDIO. As métricas de consumo continuam. Não dá para desfazer.', confirmLabel: 'Apagar', danger: true }))) return;
+    if (!(await confirmDialog({ title: 'Apagar esta conversa?', message: 'As mensagens somem do CLAUDIO. O histórico de consumo continua. Não dá para desfazer.', confirmLabel: 'Apagar', danger: true }))) return;
     await call('conv:remove', { conversationId: convId }); newConversation(); loadList();
   }
   async function continueFresh() {
     const c = await call('conv:continueFresh', { conversationId: convId });
     go('chat', { c: c.id }); loadList();
-    toast('Nova conversa aberta com o resumo da anterior');
+    toast('Conversa nova aberta com o resumo da anterior');
   }
 
   // ---------- eventos ao vivo ----------
-  function scrollBottom(force) {
-    const nearBottom = threadEl.scrollHeight - threadEl.scrollTop - threadEl.clientHeight < 140;
-    if (force || nearBottom) requestAnimationFrame(() => requestAnimationFrame(() => { threadEl.scrollTop = threadEl.scrollHeight; }));
-  }
-
-  const redrawLive = (runId) => {
-    const el = threadEl.querySelector(`[data-run="${runId}"]`);
-    const l = live.get(runId);
-    if (!l) return;
-    const fresh = renderLive(runId, l);
-    if (el) el.replaceWith(fresh); else renderThread();
-    scrollBottom();
-  };
-  const throttled = new Map();
-  function redrawSoon(runId) {
-    if (throttled.has(runId)) return;
-    throttled.set(runId, setTimeout(() => { throttled.delete(runId); redrawLive(runId); }, 60));
-  }
-
-  offs.push(on('run', (ev) => {
-    if (ev.projectId && project && ev.projectId === project.id && ['start', 'done'].includes(ev.type)) loadList();
-    const mine = ev.conversationId === convId || (pendingNew && ev.type === 'start' && project && ev.projectId === project.id && !ev.scheduled);
+  function onRun(ev) {
+    const mine = ev.conversationId != null && (ev.conversationId === convId || (pendingNew && ev.type === 'start' && project && ev.projectId === project.id && !ev.scheduled));
     if (!mine) return;
-    if (ev.type === 'start') {
-      if (!convId) convId = ev.conversationId;
-      conv = ev.conversation || conv;
-      if (ev.userMessage && !messages.some((m) => m.id === ev.userMessage.id)) messages.push(ev.userMessage);
-      live.set(ev.runId, { steps: [], text: '', phase: 'iniciando', detail: '', startedAt: new Date().toISOString(), seen: new Set(['pensando']) });
-      renderThread(); renderHead(); renderComposer(); scrollBottom(true);
-      return;
-    }
+    if (queue) { queue.push(ev); return; }
     const l = live.get(ev.runId);
-    if (ev.type === 'done') {
-      live.delete(ev.runId);
-      if (ev.message && !messages.some((m) => m.id === ev.message.id)) messages.push(ev.message);
+    if (ev.type === 'start') {
+      convId = ev.conversationId; state.openConversation = convId; conv = ev.conversation || conv;
+      if (!l) live.set(ev.runId, liveRun({}, { onLink }));
+      if (ev.userMessage && !messages.some((m) => m.id === ev.userMessage.id)) { messages.push(ev.userMessage); shown++; }
+      renderThread(); renderHead(); renderAsk(); renderComposer();
+    } else if (ev.type === 'done') {
+      if (l) { l.stop(); l.el.remove(); live.delete(ev.runId); }
       conv = ev.conversation || conv;
-      renderThread(); renderHead(); renderComposer(); scrollBottom();
-      runPreview();
-      return;
-    }
-    if (!l) return;
-    if (ev.type === 'phase') { l.phase = ev.phase; l.detail = ev.detail; (l.seen = l.seen || new Set()).add(ev.phase); }
-    else if (ev.type === 'delta') l.text += ev.text;
-    else if (ev.type === 'text') { l.steps.push({ kind: 'text', text: ev.text }); l.text = ''; }
-    else if (ev.type === 'tool') { l.steps.push({ kind: 'tool', id: ev.id, phase: ev.phase, label: ev.label, target: ev.target, ok: null }); l.text = ''; }
-    else if (ev.type === 'tool_result') { const s = l.steps.find((x) => x.id === ev.id); if (s) s.ok = ev.ok; }
-    redrawSoon(ev.runId);
-  }));
-  offs.push(on('active-project', async () => { project = activeProject(); newConversation(); await loadList(); runPreview(); }));
-  const tick = setInterval(() => { for (const el of threadEl.querySelectorAll('[data-since]')) el.textContent = fmt.dur(Date.now() - Date.parse(el.dataset.since)); }, 1000);
+      if (ev.message) addMessage(ev.message);
+      renderHead(); renderAsk(); renderComposer(); runPreview();
+    } else if (l) l.push(ev);
+  }
+  offs.push(on('run', (ev) => { if (ev.projectId && project && ev.projectId === project.id && ['start', 'done'].includes(ev.type)) loadList(); onRun(ev); }));
+  offs.push(on('active-project', async (id) => { if (project && project.id === id) return; project = activeProject(); newConversation(); await loadList(); runPreview(); }));
+  offs.push(on('projects', () => { const p = activeProject(); if (p && project && p.id === project.id) project = p; }));
+  let ticks = 0;
+  const tick = setInterval(() => {
+    for (const el of inner.querySelectorAll('[data-since]')) el.textContent = fmt.dur(Date.now() - Date.parse(el.dataset.since));
+    if (++ticks % 30 === 0 && conv) renderHead(); // o "contexto pronto" vence com o tempo
+  }, 1000);
   offs.push(() => clearInterval(tick));
 
+  function keys(e) {
+    if (document.querySelector('#layer .modal, #layer .menu')) return;
+    if (e.key === 'Escape' && running()) { e.preventDefault(); stop(); return; }
+    if (ask) ask.key(e);
+  }
+  document.addEventListener('keydown', keys);
+  offs.push(() => document.removeEventListener('keydown', keys));
+  offs.push(on('focus-composer', () => ta.focus()), on('new-chat', () => { if (convId || messages.length) newConversation(); else ta.focus(); }));
+  offs.push(() => { if (ask) ask.hold(); clearLive(); opening++; state.openConversation = null; });
+
+  // Pedido escrito na tela inicial: chega aqui já para enviar.
+  async function takePending() {
+    const text = state.pendingPrompt; state.pendingPrompt = null;
+    if (text) { setText(text); await send(); }
+  }
+
   // ---------- início ----------
-  state.profilesCache = await call('profiles:list').catch(() => []);
   await loadList();
   if (params.novo) newConversation(); else await openConversation(convId);
   runPreview();
-  ta.focus();
+  if (!ask) ta.focus();
+  takePending();
 
   return {
     cleanup: () => offs.forEach((f) => f()),
     update: async (p) => {
-      if (p.novo) { newConversation(); return; }
+      if (p.novo) { newConversation(); takePending(); return; }
       const id = p.c ? Number(p.c) : null;
-      if (id !== convId) { await openConversation(id); loadList(); runPreview(); }
+      if (id !== convId) { await openConversation(id); renderList(); runPreview(); if (!ask) ta.focus(); }
     },
   };
 }

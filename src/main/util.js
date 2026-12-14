@@ -61,4 +61,19 @@ function jaccard(a, b) {
   return inter / (A.size + B.size - inter);
 }
 
-module.exports = { nowIso, safeJson, sha1, estTokens, redact, clampStr, normalize, keywords, jaccard };
+// Erros do sistema operacional chegam em inglês e com código; traduz os que o usuário pode resolver.
+const SYSTEM_ERRORS = {
+  ENOENT: 'O arquivo ou a pasta não foi encontrado. Confira se ele ainda existe e tente de novo.',
+  EACCES: 'O Windows não deu permissão para isso. Feche programas que estejam usando o arquivo ou escolha outra pasta.',
+  EPERM: 'O Windows não deu permissão para isso. Feche programas que estejam usando o arquivo ou escolha outra pasta.',
+  EBUSY: 'O arquivo está em uso por outro programa. Feche-o e tente de novo.',
+  ENOSPC: 'O disco está cheio. Libere espaço e tente de novo.',
+};
+function friendlyError(e) {
+  const msg = e && e.message ? e.message : String(e);
+  if (e && SYSTEM_ERRORS[e.code]) return SYSTEM_ERRORS[e.code];
+  if (/database is locked|SQLITE_BUSY/i.test(msg)) return 'Os dados do CLAUDIO estavam ocupados. Tente de novo em alguns segundos.';
+  return msg;
+}
+
+module.exports = { friendlyError, nowIso, safeJson, sha1, estTokens, redact, clampStr, normalize, keywords, jaccard };
