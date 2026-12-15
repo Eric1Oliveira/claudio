@@ -91,7 +91,10 @@ async function listen() {
         let cut;
         while ((cut = text.indexOf('\n\n')) !== -1) {
           const part = text.slice(0, cut); text = text.slice(cut + 2);
-          if (part.startsWith('data: ')) emit(own(JSON.parse(part.slice(6))));
+          if (!part.startsWith('data: ')) continue;
+          const msg = JSON.parse(part.slice(6));
+          if (msg.topic === 'phone') refreshMe().catch(() => {}); // o PC mudou algo deste acesso, como o link de ligar
+          else emit(own(msg));
         }
       }
     } catch { /* caiu ou foi encerrado de propósito */ }
@@ -152,7 +155,13 @@ export async function enablePush() {
   if ((await Notification.requestPermission()) !== 'granted') throw new Error('O celular não deixou o CLAUDIO mandar avisos. Libere nas configurações do site, no cadeado do navegador.');
   const reg = await navigator.serviceWorker.ready;
   const old = await reg.pushManager.getSubscription(); if (old) await old.unsubscribe(); // a chave do PC pode ter mudado
-  const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(link.me.vapidKey) });
+  let sub;
+  try { sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(link.me.vapidKey) }); }
+  catch (e) {
+    // "push service error": o Chrome não conseguiu falar com o serviço de avisos do Google, antes de chegar ao PC.
+    throw new Error(/push service/i.test(String(e && e.message)) ? 'O Chrome não conseguiu se registrar no serviço de avisos do Google. Reinicie o celular e tente de novo. Se continuar, deixe o Chrome e o Google Play Services sem restrição de bateria, nas configurações do Android.'
+      : 'Não deu para ligar os avisos neste celular. Tente de novo.');
+  }
   await invoke('phone:push', { subscription: sub.toJSON() });
   await refreshMe();
 }

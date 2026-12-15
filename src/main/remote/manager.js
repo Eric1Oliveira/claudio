@@ -9,13 +9,40 @@ const { takeOver } = require('./shift');
 const tailscale = require('./tailscale');
 const windows = require('./windows');
 
-// Link do Voice Monkey que dispara a rotina da Alexa. Só esse serviço: o celular chama este endereço sozinho.
-function cleanWakeUrl(text) {
+const VOICE_MONKEY_DOWN = 'O Voice Monkey não respondeu. Confira a internet e tente de novo.';
+
+// Gatilhos de rotina da conta, para achar o certo quando o link colado não diz qual é.
+async function listTriggers(origin, token) {
+  let r; try { r = await fetch(`${origin}/devices?token=${encodeURIComponent(token)}`, { signal: AbortSignal.timeout(15000), redirect: 'error' }); } catch { throw new Error(VOICE_MONKEY_DOWN); }
+  const body = await r.json().catch(() => ({}));
+  if (r.status === 401 || r.status === 403) throw new Error('O Voice Monkey recusou o token. Copie de novo do site deles.');
+  if (!r.ok || !Array.isArray(body.data)) throw new Error(`O Voice Monkey não mostrou os gatilhos (erro ${r.status}). Cole o link do gatilho, que termina em &device=…`);
+  return body.data;
+}
+
+function pickTrigger(devices) {
+  const triggers = devices.filter((d) => d && d.capability === 'routines' && typeof d.id === 'string');
+  const named = triggers.filter((d) => /liga|pc|acord|wake/i.test(`${d.id} ${d.name || ''}`));
+  const pick = triggers.length === 1 ? triggers[0] : named.length === 1 ? named[0] : null;
+  if (pick) return pick.id;
+  if (!triggers.length) throw new Error('Sua conta do Voice Monkey ainda não tem gatilho de rotina. Crie um chamado "Ligar PC" no site deles e salve de novo.');
+  throw new Error(`Sua conta do Voice Monkey tem ${triggers.length} gatilhos (${triggers.map((d) => d.name || d.id).join(', ')}). Cole o link do gatilho certo, que termina em &device=…`);
+}
+
+// Link que dispara a rotina da Alexa. Aceita o token ou um link de qualquer parte do Voice Monkey e monta o
+// de gatilho; sem o gatilho no link, procura na conta. Só esse serviço: o celular chama este endereço sozinho.
+async function cleanWakeUrl(text, { lookup = listTriggers } = {}) {
   const value = String(text || '').trim();
   if (!value) return '';
-  let url; try { url = new URL(value); } catch { throw new Error('Cole o link completo, começando com https://'); }
-  if (url.protocol !== 'https:' || !/^api(-v\d+)?\.voicemonkey\.io$/.test(url.hostname) || !url.searchParams.get('token')) throw new Error('Esse não é um link de disparo do Voice Monkey. Ele começa com https://api-v3.voicemonkey.io/trigger e tem o seu token.');
-  return url.href;
+  let url;
+  if (/^[\w-]{20,200}$/.test(value)) url = new URL(`https://api-v3.voicemonkey.io/trigger?token=${value}`);
+  else { try { url = new URL(value); } catch { throw new Error('Cole o token ou um link do Voice Monkey, como aparecem no site deles.'); } }
+  const token = url.searchParams.get('token');
+  if (url.protocol !== 'https:' || !/^api(-v\d+)?\.voicemonkey\.io$/.test(url.hostname) || !token) throw new Error('Esse não é um link do Voice Monkey. Ele começa com https://api-v3.voicemonkey.io e tem o seu token.');
+  const device = url.searchParams.get('device') || pickTrigger(await lookup(url.origin, token));
+  const out = new URL('/trigger', url.origin);
+  out.searchParams.set('token', token); out.searchParams.set('device', device);
+  return out.href;
 }
 
 class PhoneAccess {
@@ -66,14 +93,23 @@ class PhoneAccess {
   }
 
   forget(id) { this.server.drop(id); this.store.removeDevice(id); return this.status(); }
-  setWakeUrl(text) { this.store.set({ wakeUrl: cleanWakeUrl(text) }); return this.store.data.wakeUrl; }
+  // Celulares abertos agora buscam o link novo na hora; os outros, quando abrirem o CLAUDIO com o PC ligado.
+  async setWakeUrl(text) {
+    this.store.set({ wakeUrl: await cleanWakeUrl(text) });
+    this.server.broadcast('phone', null);
+    return this.store.data.wakeUrl;
+  }
 
   // Com o PC ligado, o sinal não muda nada; serve para ver se o link dispara a rotina.
   async testWake() {
     if (!this.store.data.wakeUrl) throw new Error('Cole o link do Voice Monkey primeiro.');
-    let r; try { r = await fetch(this.store.data.wakeUrl, { signal: AbortSignal.timeout(15000), redirect: 'error' }); } catch { throw new Error('O Voice Monkey não respondeu. Confira a internet e tente de novo.'); }
+    let r; try { r = await fetch(this.store.data.wakeUrl, { signal: AbortSignal.timeout(15000), redirect: 'error' }); } catch { throw new Error(VOICE_MONKEY_DOWN); }
     if (r.ok) return true;
-    throw new Error(r.status === 401 ? 'O Voice Monkey recusou o token. Copie o link de novo.' : r.status === 404 ? 'O Voice Monkey não achou esse dispositivo. Confira o nome do gatilho no link.' : r.status === 429 ? 'O limite de pedidos do Voice Monkey acabou por este mês.' : `O Voice Monkey respondeu com erro ${r.status}.`);
+    const code = String((await r.json().catch(() => ({}))).error || '');
+    throw new Error(r.status === 401 || /TOKEN/.test(code) ? 'O Voice Monkey recusou o token. Salve o link de novo.'
+      : r.status === 404 || /NOT_FOUND|DEVICE/.test(code) ? 'O Voice Monkey não achou esse gatilho. Apague o fim do link a partir de &device= e salve de novo: o CLAUDIO procura o gatilho certo.'
+      : r.status === 429 ? 'O limite de pedidos do Voice Monkey acabou por este mês.'
+      : `O Voice Monkey respondeu com erro ${r.status}${code ? ` (${code})` : ''}.`);
   }
 
   async prepare() {

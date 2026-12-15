@@ -48,6 +48,10 @@ Os avisos vão para o celular quando você não está mexendo no PC (um minuto p
 
 Quando alguém entra no Windows e abre o CLAUDIO, a janela assume e as conversas em andamento continuam de onde estavam.
 
+No passo da Alexa, basta colar o token do Voice Monkey ou qualquer link dele: o CLAUDIO monta o link de gatilho e acha o gatilho na conta. O celular guarda esse link quando abre o CLAUDIO com o PC ligado.
+
+**Desligar o PC de longe**: no celular, Configurações › Celular › Desligar o PC. O Windows desliga em 15 segundos e fecha os programas abertos sem salvar. As tarefas do Claude param antes e podem ser continuadas quando o PC voltar. Funciona com o CLAUDIO aberto ou na tela de senha.
+
 ## O robô
 
 Mora na barra lateral, tem uma página própria (Mais › Robô) e aparece na ilha. Tudo roda no PC, sem IA e sem gastar tokens.
@@ -123,7 +127,7 @@ Roda dentro do app, inclusive minimizado na bandeja (fechar a janela não encerr
 
 `contextIsolation`, `sandbox`, sem `nodeIntegration`, CSP restrita e protocolo `app://` próprio. A interface fala com o sistema por uma ponte de canais fechados, e caminhos de pasta só entram por diálogos nativos. O app não guarda senhas nem tokens, e textos de processos passam por um filtro que oculta credenciais. Operações destrutivas pedem confirmação. Há backup diário do banco, restauração, exportação/importação em JSON e recuperação automática se o banco corromper.
 
-**Acesso pelo celular** (desligado até você ligar): o servidor escuta só em `127.0.0.1`; quem traz o celular até ele é o Tailscale, com HTTPS. Cada celular entra por um código de uso único que vence em 10 minutos e recebe um segredo próprio; o PC guarda só o resumo dele. Pedidos de outro site ou pela internet aberta (Funnel) são recusados. O celular não abre programas no PC, não troca executáveis, não restaura dados, não vê credenciais e não mexe na configuração do próprio acesso. Ele **pode** pedir tarefas ao Claude, que alteram arquivos e rodam comandos: perdeu o celular, desconecte em Configurações › Celular. O conteúdo dos avisos vai cifrado do PC até o celular.
+**Acesso pelo celular** (desligado até você ligar): o servidor escuta só em `127.0.0.1`; quem traz o celular até ele é o Tailscale, com HTTPS. Cada celular entra por um código de uso único que vence em 10 minutos e recebe um segredo próprio; o PC guarda só o resumo dele. Pedidos de outro site ou pela internet aberta (Funnel) são recusados. O celular não abre programas no PC, não troca executáveis, não restaura dados, não vê credenciais e não mexe na configuração do próprio acesso. Ele **pode** pedir tarefas ao Claude, que alteram arquivos e rodam comandos, e pode desligar o PC: perdeu o celular, desconecte em Configurações › Celular. O conteúdo dos avisos vai cifrado do PC até o celular.
 
 ## Estrutura
 

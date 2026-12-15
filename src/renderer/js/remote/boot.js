@@ -88,7 +88,12 @@ async function start() {
     try { await pair(code); fresh = true; } catch (e) { toast(e.message, 'err', 8000); }
   }
   let opening = false;
-  onLink((state) => { drawGate(); if (state === 'ok' && !opening) { opening = true; openApp(fresh).catch((e) => toast(e.message, 'err', 8000)); } });
+  onLink((state) => {
+    drawGate();
+    if (state !== 'ok') return;
+    if (!opening) { opening = true; openApp(fresh).catch((e) => toast(e.message, 'err', 8000)); }
+    else refreshMe().catch(() => {}); // a cada volta: o link de ligar pode ter mudado no PC enquanto estava fora
+  });
   if (!link.paired()) link.state = 'desconectado';
   drawGate(); setInterval(drawGate, 1000);
   connect();

@@ -7,13 +7,14 @@ const { TOOL_PROFILES, PERMISSION_MODES } = require('./claude/runner');
 const { KINDS } = require('./services/notify');
 const { safeJson } = require('./util');
 const { gitSummary } = require('./services/local');
+const windows = require('./remote/windows');
 
 const id = (v) => { const n = Number(v); if (!Number.isInteger(n) || n <= 0) throw new Error('Identificador inválido'); return n; };
 const str = (v, max = 20000) => { if (v == null) return ''; if (typeof v !== 'string') throw new Error('Texto inválido'); return v.slice(0, max); };
 const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
 
 function createHandlers(ctx) {
-  const { app, db, settings, cli, projects, brain, skills, runner, usage, economy, scheduler, notify, backup, local, updater, pet, island, dialogs, shell, actions, phone } = ctx;
+  const { app, db, settings, cli, projects, brain, skills, runner, usage, economy, scheduler, notify, backup, local, updater, pet, island, dialogs, shell, actions, phone, powerOff = windows.shutdown } = ctx;
 
   const requireProject = (pid) => { const p = projects.get(id(pid)); if (!p) throw new Error('Projeto não encontrado'); return p; };
 
@@ -191,6 +192,13 @@ function createHandlers(ctx) {
     'remote:testWake': () => phone().testWake(),
     'remote:prepare': () => phone().prepare(),
     'remote:unprepare': () => phone().unprepare(),
+    // Pedido pelo celular. As tarefas param antes do Windows fechar tudo, e a conversa continua quando o PC voltar.
+    'system:shutdown': async () => {
+      const seconds = await powerOff();
+      if (actions.onShutdown) actions.onShutdown();
+      runner.cancelAll();
+      return seconds;
+    },
 
     // Ilha (janela flutuante). Navegar, mover e esconder passam pelo processo principal.
     'island:state': () => island.state(),

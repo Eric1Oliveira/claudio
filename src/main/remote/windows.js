@@ -1,6 +1,6 @@
 'use strict';
-// O lado do Windows para ligar de longe: placa de rede, inicialização rápida e a tarefa que sobe o CLAUDIO
-// na tela de senha. A senha é digitada na janela do próprio Windows e vai direto para o Agendador de Tarefas.
+// O lado do Windows para ligar e desligar de longe: placa de rede, inicialização rápida e a tarefa que sobe o
+// CLAUDIO na tela de senha. A senha é digitada na janela do próprio Windows e vai direto para o Agendador de Tarefas.
 
 const crypto = require('crypto');
 const fs = require('fs');
@@ -51,7 +51,7 @@ try {
   $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\\System32\\cmd.exe" -Argument ${q(taskArguments({ exe, script, dataDir }))}
   $trigger = New-ScheduledTaskTrigger -AtStartup
   $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew -Priority 5
-  $msg = 'Digite a senha do Windows desta conta (a senha, nao o PIN). Ela fica guardada so no Windows, para o CLAUDIO funcionar antes de alguem entrar. O CLAUDIO nao ve nem guarda a senha.'
+  $msg = 'Digite a senha desta conta, a mesma que voce usa para entrar no PC (se voce entra com PIN do Windows Hello, use a senha da conta). Ela fica guardada so no Windows, para o CLAUDIO funcionar antes de alguem entrar. O CLAUDIO nao ve nem guarda a senha.'
   for ($i = 1; $true; $i++) {
     $c = Get-Credential -UserName ${q(user)} -Message $msg
     if (-not $c) { throw 'cancelado' }
@@ -93,4 +93,15 @@ const unprepare = () => elevated(removeScript);
 // Passa o turno para o CLAUDIO sem janela (ao sair do app). Sem a tarefa instalada, não faz nada.
 function startTask() { spawn('schtasks.exe', ['/run', '/tn', TASK], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); }
 
-module.exports = { status, prepare, unprepare, startTask, taskArguments, prepareScript, TASK };
+// Desligar pedido pelo celular. O prazo deixa a resposta chegar e as tarefas pararem; com prazo o Windows fecha os
+// programas sem perguntar, senão um "Salvar alterações?" deixaria o PC ligado com você longe.
+const SHUTDOWN_DELAY = 15;
+const shutdownArgs = () => ['/s', '/f', '/t', String(SHUTDOWN_DELAY), '/c', 'Desligando a pedido do CLAUDIO no celular.'];
+function shutdown() {
+  const exe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'shutdown.exe');
+  return new Promise((resolve, reject) => {
+    execFile(exe, shutdownArgs(), { windowsHide: true, timeout: 10000 }, (err) => (err ? reject(new Error(err.code === 1190 ? 'O PC já está desligando.' : 'O Windows não deixou desligar.')) : resolve(SHUTDOWN_DELAY)));
+  });
+}
+
+module.exports = { status, prepare, unprepare, startTask, shutdown, shutdownArgs, taskArguments, prepareScript, TASK };

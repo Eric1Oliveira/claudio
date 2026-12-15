@@ -72,23 +72,23 @@ export default function phoneAccess() {
     } }) };
     const todo = [w.fastStartup && 'desligar a Inicialização Rápida, que impede o PC de acordar depois de desligado', !w.magic && 'deixar a placa de rede aceitar o sinal de ligar', !w.taskCurrent && 'abrir o CLAUDIO assim que o PC ligar, antes da senha'].filter(Boolean);
     return { title: 'Prepare o Windows', body: [h('p', 'Com a sua permissão de administrador, vou:'), h('ul', todo.map((t) => h('li', `${t};`))),
-      h('p', 'O Windows vai pedir a senha da sua conta (a senha, não o PIN). Ela fica guardada só no Windows: o CLAUDIO não vê nem grava.'),
+      h('p', 'O Windows vai pedir a senha da sua conta, a mesma que você digita para entrar no PC. Só se você entra com um PIN do Windows Hello, use a senha da conta no lugar dele. Ela fica guardada só no Windows: o CLAUDIO não vê nem grava.'),
       !w.wired ? h('div', { class: 'note warn' }, icon('alert'), h('div', 'Este PC está no Wi-Fi. Para ligar de longe ele precisa estar no cabo de rede.')) : null,
       st.packaged ? action('prepare', 'Preparar o Windows', () => call('remote:prepare'), { icon: 'shield' }) : h('div', { class: 'note' }, icon('info'), h('div', 'Esta parte só funciona na versão instalada do CLAUDIO.'))] };
   }
 
   function alexaStep() {
-    const w = st.windows || {}; const url = input(st.wakeUrl, { placeholder: 'https://api-v3.voicemonkey.io/trigger?token=…', attrs: { autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Link do Voice Monkey' } });
+    const w = st.windows || {}; const url = input(st.wakeUrl, { placeholder: 'Cole o token ou um link do Voice Monkey', attrs: { autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Token ou link do Voice Monkey' } });
     const link = (label, to) => h('button', { class: 'linkish ph-link', onclick: () => visit(to) }, label);
     return { title: st.wakeUrl ? 'Alexa configurada' : 'Ensine a Alexa a ligar o PC', done: !!st.wakeUrl, body: [
       st.wakeUrl ? null : h('p', 'Quem manda o sinal é o seu Echo, porque ele está sempre ligado na mesma rede do PC. São dois serviços gratuitos, configurados uma vez.'),
       h('details', { class: 'ph-guide', open: !st.wakeUrl }, h('summary', icon('chevron-right', 'i-sm caret'), 'Passo a passo'), h('ol',
         h('li', 'Entre em ', link('simplewol.click', SITES.simplewol), ' com a sua conta da Amazon e cadastre este PC com o nome ', h('b', 'PC'), ' e este endereço: ', h('button', { class: 'chip', title: 'Copiar', onclick: () => copyText(w.mac || '') }, h('span', { class: 'mono' }, w.mac || 'não encontrado'), icon('copy'))),
         h('li', 'No app da Alexa, ative a habilidade ', h('b', 'SimpleWOL'), ' e vincule a conta. Com o PC desligado, diga "Alexa, ligar PC". ', h('b', 'Só siga se ele ligar.'), ' Se não ligar, entre na BIOS e deixe a opção "ErP" desligada.'),
-        h('li', 'Crie uma conta em ', link('voicemonkey.io', SITES.monkey), ', ative a habilidade ', h('b', 'Voice Monkey'), ' e crie um gatilho de rotina chamado ', h('b', 'ligar-pc'), '.'),
-        h('li', 'No app da Alexa, crie uma rotina. Em "Quando", escolha ', h('b', 'ligar-pc'), '. Na ação, escolha ', h('b', 'Personalizado'), ' e escreva a mesma frase que funcionou: ', h('b', 'ligar PC'), '.'),
-        h('li', 'No Voice Monkey, copie o link de disparo do gatilho e cole aqui embaixo.'))),
-      h('div', { class: 'ph-wake' }, url, action('wake', 'Salvar', async () => { await call('remote:setWake', { url: url.value }); toast(url.value.trim() ? 'Link salvo. O botão de ligar já vale no celular.' : 'Link removido'); }), st.wakeUrl ? action('test', 'Testar', async () => { await call('remote:testWake'); toast('O Voice Monkey recebeu. Confira no app da Alexa se a rotina rodou.', 'ok', 5200); }, { kind: '' }) : null)] };
+        h('li', 'Crie uma conta em ', link('voicemonkey.io', SITES.monkey), ', ative a habilidade ', h('b', 'Voice Monkey'), ' e crie um gatilho de rotina chamado ', h('b', 'Ligar PC'), '.'),
+        h('li', 'No app da Alexa, crie uma rotina. Em "Quando", escolha ', h('b', 'Ligar PC'), '. Na ação, escolha ', h('b', 'Personalizado'), ' e escreva a mesma frase que funcionou: ', h('b', 'ligar PC'), '.'),
+        h('li', 'No site do Voice Monkey, copie o seu token (em Tokens) ou qualquer link deles e cole aqui embaixo. O CLAUDIO acha o gatilho sozinho.'))),
+      h('div', { class: 'ph-wake' }, url, action('wake', 'Salvar', async () => { await call('remote:setWake', { url: url.value }); toast(url.value.trim() ? 'Salvo. Com o CLAUDIO aberto no celular, ele recebe na hora; se não, quando abrir com o PC ligado.' : 'Link removido', 'ok', 6000); }), st.wakeUrl ? action('test', 'Testar', async () => { await call('remote:testWake'); toast('O Voice Monkey recebeu. Confira no app da Alexa se a rotina rodou.', 'ok', 5200); }, { kind: '' }) : null)] };
   }
 
   function draw() {

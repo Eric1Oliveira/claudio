@@ -13,8 +13,9 @@ const ALLOWED = new Set([
   'models:info', 'models:test', 'usage:overview', 'usage:scan', 'usage:window', 'usage:resetCalibration', 'economy:summary',
   'schedules:list', 'schedules:save', 'schedules:remove', 'schedules:toggle', 'schedules:runNow', 'schedules:runs', 'schedules:run',
   'notif:list', 'notif:markRead', 'notif:remove', 'notif:clear', 'notif:test', 'backup:list', 'backup:now',
+  'system:shutdown',
 ]);
-const EVENTS = new Set(['run', 'notification', 'settings', 'projects', 'cli', 'update', 'schedules-updated']);
+const EVENTS = new Set(['run', 'notification', 'settings', 'projects', 'cli', 'update', 'schedules-updated', 'phone']);
 const LOCAL_ACTIONS = new Set(['git-status', 'git-log', 'tree', 'limits']);
 const PC_ONLY = 'Isso só dá para fazer no computador.';
 

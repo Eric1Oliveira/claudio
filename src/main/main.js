@@ -27,7 +27,7 @@ const RENDERER = path.join(__dirname, '..', 'renderer');
 const ICON = path.join(RENDERER, 'assets', 'icon.png');
 const THEME_BAR = { grafite: { color: '#111315', symbolColor: '#9aa0a6' }, claro: { color: '#f3f1ec', symbolColor: '#4b4f55' } };
 
-let win = null; let tray = null; let quitting = false; let svc = null; let phone = null; let updating = false;
+let win = null; let tray = null; let quitting = false; let svc = null; let phone = null; let updating = false; let poweringOff = false;
 
 function toWindow(topic, payload) { if (win && !win.isDestroyed()) win.webContents.send('claudio:event', { topic, payload }); }
 // Tudo que acontece no PC aparece na janela e nos celulares abertos.
@@ -166,6 +166,7 @@ async function boot() {
     },
     relaunchSoon() { setTimeout(() => { quitting = true; app.relaunch({ args: process.argv.slice(1).filter((a) => a !== '--hidden') }); app.exit(0); }, 600); },
     installUpdate() { quitting = true; updating = true; runner.cancelAll(); scheduler.stop(); return updater.install(); },
+    onShutdown() { poweringOff = true; }, // o PC vai desligar: não há turno para passar
   };
 
   svc.setSetting = (key, value) => { settings.set(key, value); actions.onSettingChanged(key, value); };
@@ -244,6 +245,6 @@ app.on('before-quit', () => { quitting = true; if (svc) { svc.island.close(); sv
 app.on('will-quit', () => {
   if (svc) svc.db.close();
   // Atualizando, o executável precisa ficar livre para ser trocado.
-  if (phone && svc && !updating && !shotsArg && svc.updater.snapshot().status !== 'downloaded') phone.handOver();
+  if (phone && svc && !updating && !poweringOff && !shotsArg && svc.updater.snapshot().status !== 'downloaded') phone.handOver();
 });
 app.on('window-all-closed', () => { if (quitting || shotsArg) app.quit(); });

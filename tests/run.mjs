@@ -569,9 +569,30 @@ console.log('celular');
     const seen = channels.clean('app:bootstrap', { settings: { 'update.repoToken': 'ghp_segredo', 'claude.path': 'C:\\x', 'ui.theme': 'claro' } }).settings; ok(!JSON.stringify(seen).includes('segredo')); eq(seen['ui.theme'], 'claro');
     const main = fs.readFileSync(path.join(here, '..', 'src', 'main', 'ipc.js'), 'utf8'); for (const c of channels.ALLOWED) ok(main.includes(`'${c}'`), `${c} não existe mais no app`);
   });
-  t('link da Alexa: só aceita o disparo do Voice Monkey', () => {
-    eq(cleanWakeUrl('  https://api-v3.voicemonkey.io/trigger?token=a&device=ligar-pc '), 'https://api-v3.voicemonkey.io/trigger?token=a&device=ligar-pc'); eq(cleanWakeUrl(''), '');
-    for (const u of ['http://api-v3.voicemonkey.io/trigger?token=a', 'https://voicemonkey.io.invasor.io/trigger?token=a', 'https://api-v3.voicemonkey.io/trigger', 'javascript:alert(1)', 'oi']) { let e = null; try { cleanWakeUrl(u); } catch (x) { e = x; } ok(e, u); }
+  await ta('link da Alexa: só aceita o Voice Monkey e sempre vira o link de gatilho', async () => {
+    const never = async () => { throw new Error('não devia consultar a conta'); };
+    eq(await cleanWakeUrl('  https://api-v3.voicemonkey.io/trigger?token=a&device=ligar-pc ', { lookup: never }), 'https://api-v3.voicemonkey.io/trigger?token=a&device=ligar-pc'); eq(await cleanWakeUrl(''), '');
+    eq(await cleanWakeUrl('https://api-v3.voicemonkey.io/announce?token=a&device=ligar-pc-ab12c&speech=oi', { lookup: never }), 'https://api-v3.voicemonkey.io/trigger?token=a&device=ligar-pc-ab12c', 'link de anúncio vira gatilho');
+    for (const u of ['http://api-v3.voicemonkey.io/trigger?token=a', 'https://voicemonkey.io.invasor.io/trigger?token=a', 'https://api-v3.voicemonkey.io/trigger', 'javascript:alert(1)', 'oi']) { let e = null; try { await cleanWakeUrl(u, { lookup: never }); } catch (x) { e = x; } ok(e && !/consultar/.test(e.message), u); }
+  });
+  await ta('link da Alexa: sem gatilho no link, acha o certo na conta', async () => {
+    const token = 'abcdefghij0123456789abcdefghij'; const asked = [];
+    const account = (list) => async (origin, tk) => { asked.push([origin, tk]); return list; };
+    const vm = (id, name, capability = 'routines') => ({ id, name, capability });
+    eq(await cleanWakeUrl(token, { lookup: account([vm('sala-1', 'Sala', 'speakers'), vm('ligar-pc-ab12c', 'Ligar PC')]) }), `https://api-v3.voicemonkey.io/trigger?token=${token}&device=ligar-pc-ab12c`, 'só o token');
+    eq(asked[0], ['https://api-v3.voicemonkey.io', token]);
+    eq(await cleanWakeUrl(`https://api-v3.voicemonkey.io/announce?token=${token}`, { lookup: account([vm('luz-1', 'Luz da sala'), vm('ligar-pc-2', 'Ligar PC')]) }), `https://api-v3.voicemonkey.io/trigger?token=${token}&device=ligar-pc-2`, 'entre vários, o de ligar o PC');
+    const fails = async (list, re) => { let e = null; try { await cleanWakeUrl(token, { lookup: account(list) }); } catch (x) { e = x; } ok(e && re.test(e.message), e ? e.message : 'devia recusar'); };
+    await fails([vm('sala-1', 'Sala', 'speakers')], /ainda não tem gatilho/);
+    await fails([vm('ligar-pc', 'Ligar PC'), vm('ligar-pc-quarto', 'Ligar PC do quarto')], /2 gatilhos \(Ligar PC, Ligar PC do quarto\)/);
+  });
+  await ta('desligar pelo celular: agenda o Windows e só então para as tarefas', async () => {
+    const { createHandlers } = src('ipc.js'); const calls = [];
+    const make = (powerOff) => createHandlers({ runner: { cancelAll: () => calls.push('tarefas') }, actions: { onShutdown: () => calls.push('sem turno') }, powerOff })['system:shutdown'];
+    eq(await make(async () => { calls.push('windows'); return 15; })(), 15); eq(calls, ['windows', 'sem turno', 'tarefas']);
+    calls.length = 0; let e = null; try { await make(async () => { throw new Error('O Windows não deixou desligar.'); })(); } catch (x) { e = x; }
+    ok(e && /não deixou/.test(e.message)); eq(calls, [], 'se o Windows recusa, as tarefas continuam');
+    eq(win.shutdownArgs().slice(0, 4), ['/s', '/f', '/t', '15']); channels.check('system:shutdown', {}); ok(channels.EVENTS.has('phone'));
   });
   t('Tailscale e Windows: lê o endereço publicado e monta a tarefa com aspas certas', () => {
     eq(servedAt({ Web: { 'pc.rede.ts.net:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:47615' } } } } }), 'http://127.0.0.1:47615'); eq(servedAt({}), null); eq(servedAt(null), null);
