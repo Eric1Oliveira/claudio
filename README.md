@@ -16,9 +16,10 @@ Rode `dist\CLAUDIO-Setup-<versão>.exe`. Depois disso, as versões novas chegam 
 
 1. **Primeira vez**: três passos na tela. Conectar o Claude, escolher a pasta do projeto e fazer o primeiro pedido.
 2. **Perguntas**: se o pedido deixa algo importante em aberto, o Claude pergunta antes de construir (até 4 de uma vez, com a opção recomendada marcada). Clique ou use as teclas 1 a 9. Depois da última resposta ele continua sozinho.
-3. **Continuar**: em Início e em Projetos, cada conversa mostra título, data e situação (Quer sua resposta, Pausada, Parou com erro…). "Continuar esta conversa" retoma a mesma sessão. "Nova conversa" começa do zero, mas com a memória do projeto.
-4. **Ilha**: barrinha sempre visível no topo da tela, mesmo com o CLAUDIO na bandeja. Mostra o projeto, o que está rodando e o limite da assinatura. Passe o mouse para abrir os atalhos: continuar, nova conversa, git, trocar projeto, pausar e modo econômico. Arraste para mudar de lugar; solte perto do centro e ela volta. Liga e desliga em Configurações › Ilha no topo.
-5. **Robô**: clique nele para fazer carinho, dar café, brincar, marcar um foco de 25 minutos ou criar um lembrete. Mais detalhes abaixo.
+3. **Conversa livre**: sempre a primeira da lista de projetos. Serve para falar de qualquer coisa sem escolher pasta: cuidar do PC (desempenho, vírus, o que abre com o Windows), tirar dúvidas, organizar arquivos. O Claude investiga sozinho, mas antes de remover ou mudar algo no sistema mostra o que achou e pergunta. Quando o assunto vira um projeto, aparece "Criar e continuar lá" (projeto novo, com a pasta sugerida ou outra que você escolher) ou "Continuar lá" (projeto existente). O clique leva o resumo da conversa e o Claude já começa no projeto. Pelo menu ⋯ da conversa dá para levar a qualquer projeto.
+4. **Continuar**: em Início e em Projetos, cada conversa mostra título, data e situação (Quer sua resposta, Pausada, Parou com erro…). "Continuar esta conversa" retoma a mesma sessão. "Nova conversa" começa do zero, mas com a memória do projeto.
+5. **Ilha**: barrinha sempre visível no topo da tela, mesmo com o CLAUDIO na bandeja. Mostra o projeto, o que está rodando e o limite da assinatura. Passe o mouse para abrir os atalhos: continuar, nova conversa, git, trocar projeto, pausar e modo econômico. Arraste para mudar de lugar; solte perto do centro e ela volta. Liga e desliga em Configurações › Ilha no topo.
+6. **Robô**: clique nele para fazer carinho, dar café, brincar, marcar um foco de 25 minutos ou criar um lembrete. Mais detalhes abaixo.
 
 | Atalho | Faz |
 |---|---|

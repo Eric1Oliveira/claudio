@@ -3,7 +3,8 @@
 // grava mensagens/métricas e devolve eventos para a interface. Um processo por pedido.
 
 const { EventEmitter } = require('events');
-const { RunState, LineSplitter, extractMemories, extractQuestions, stripTags } = require('./stream');
+const path = require('path');
+const { RunState, LineSplitter, extractMemories, extractQuestions, extractHandoff, stripTags } = require('./stream');
 const { killTree } = require('./cli');
 const { route } = require('../services/router');
 const { family, FAMILY_PRICE } = require('../services/economy');
@@ -82,8 +83,33 @@ function buildStaticPrompt({ language, autoLearn, lean }) {
   return out.join('\n');
 }
 
+// Conversa livre: sem pasta de código. Cuida do PC, responde dúvidas e, quando o assunto vira trabalho de projeto,
+// propõe seguir num projeto (novo ou da lista) com <claudio-projeto>; o usuário confirma com um clique.
+function buildGeneralContext({ project, dirs, memories, brainText, skillsHint, others = [], newRoot }) {
+  const out = ['<claudio-contexto>',
+    'Modo: conversa livre do CLAUDIO, sem projeto. O usuário pode pedir qualquer coisa: tirar dúvidas, pesquisar, cuidar do computador dele (Windows), organizar arquivos.',
+    `Pasta de trabalho desta conversa: ${project.path} (para relatórios, scripts e arquivos soltos).`];
+  const extra = dirs.filter((d) => d !== project.path);
+  if (extra.length) out.push(`Pastas autorizadas: ${extra.join('; ')}`);
+  out.push('Cuidar do computador:',
+    '- Para diagnosticar (desempenho, programas que iniciam com o Windows, processos, serviços, discos, rede, Windows Defender e ameaças detectadas, logs), consulte o que precisar sem pedir licença. Prefira comandos que só leem; no Bash, use powershell -NoProfile -Command "…" para os comandos do Windows.',
+    '- Antes de mudar qualquer coisa no sistema (desinstalar, apagar, encerrar processo, mexer em serviços, inicialização, registro ou configurações), mostre o que encontrou, com o impacto de cada item, e pergunte no formato de pergunta de alinhamento o que fazer. Só mexa no que o usuário escolher. Nunca desative o antivírus nem o firewall.',
+    '- Não entre nas pastas dos projetos abaixo sem o usuário pedir.');
+  out.push('Projetos do usuário:', others.length ? others.slice(0, 40).map((p) => `- id ${p.id}: ${p.name} — ${p.path}${p.stack ? ` (${p.stack})` : ''}`).join('\n') : '- nenhum ainda');
+  out.push('Trabalho de projeto (criar ou mudar app, site, sistema, script grande ou qualquer código que vá ser mantido) não é feito aqui:',
+    '- Se é de um projeto da lista, termine a resposta com: <claudio-projeto acao="continuar" id="ID">o que será feito, em uma frase</claudio-projeto>',
+    `- Se é algo novo, faça antes as perguntas de alinhamento que faltarem. Com o rumo definido, termine com: <claudio-projeto acao="novo" nome="Nome curto" pasta="${path.join(newRoot || project.path, 'nome-do-projeto')}">o que será feito, em uma frase</claudio-projeto> (troque o fim da pasta por um nome curto, sem espaços).`,
+    '- Depois da tag, pare: o usuário confirma com um clique e o trabalho continua no projeto, com o resumo desta conversa. Não crie a pasta nem arquivos do projeto aqui.');
+  if (memories && memories.length) out.push(`\nO que já se sabe (apenas o relevante para este pedido):\n${brainText}`);
+  if (skillsHint) out.push(`\n${skillsHint}`);
+  out.push('</claudio-contexto>');
+  return out.join('\n');
+}
+
 // Contexto do projeto: vai na primeira mensagem da sessão, como o próprio Claude Code faz com o CLAUDE.md.
-function buildContext({ project, dirs, memories, brainText, skillsHint }) {
+function buildContext(args) {
+  const { project, dirs, memories, brainText, skillsHint } = args;
+  if (project.general) return buildGeneralContext(args);
   const out = ['<claudio-contexto>'];
   out.push(`Projeto ativo: ${project.name}`);
   out.push(`Diretório principal: ${project.path}`);
@@ -353,7 +379,8 @@ class Runner extends EventEmitter {
     } else {
       const picked = this.brain.retrieve(project.id, prompt, budget, []);
       systemPrompt = staticPrompt();
-      const context = buildContext({ project, dirs, memories: picked.items, brainText: this.brain.format(picked.items), skillsHint });
+      const general = project.general ? { others: this.projects.list().filter((x) => !x.general), newRoot: this.projects.newProjectRoot() } : {};
+      const context = buildContext({ project, dirs, memories: picked.items, brainText: this.brain.format(picked.items), skillsHint, ...general });
       const carry = coldFresh ? coldFresh.carry : conv.carry;
       finalPrompt = `${context}${carry ? `\n\n[Resumo da conversa anterior]\n${carry}` : ''}\n\n[Pedido]\n${prompt}`;
       sentIds = picked.items.map((m) => m.id);
@@ -450,7 +477,9 @@ class Runner extends EventEmitter {
     const denials = state.denials().map(describeDenial);
     const mem = extractMemories(state.finalText() || s.resultText);
     const { items } = mem;
-    const { clean, questions } = extractQuestions(mem.clean);
+    const moved = extractHandoff(mem.clean);
+    const { clean, questions } = extractQuestions(moved.clean);
+    const handoff = project.general && !questions.length ? this.checkHandoff(moved.handoff) : null;
     let status; let error = null; let errorKind = null;
     const fail = (f) => { status = 'error'; error = f.text; errorKind = f.kind; };
     if (entry.blocked) fail({ kind: 'cobranca', text: entry.blocked });
@@ -521,12 +550,13 @@ class Runner extends EventEmitter {
       status, error, errorKind, model, steps: state.steps.filter((x) => x.kind === 'tool'), usage: u, costUsd: s.costUsd, durationMs: s.durationMs, numTurns: s.numTurns,
       denials, suggested: suggested.map((m) => ({ id: m.id, title: m.title, category: m.category })), waste: econ.waste.length, contextTokens, baseContext: state.baseContext,
       filesEdited: s.filesEdited, cacheTtl: u.ttl1h ? 60 : 5, questions: status === 'waiting_answer' ? questions : [],
+      ...(handoff && status === 'success' ? { handoff } : {}),
     }, runId);
 
     // Notificações
     const total = u.input + u.output + u.cacheCreate + u.cacheRead;
     const title = conv.title.slice(0, 60);
-    if (status === 'success') this.notify.add(entry.scheduleId ? 'agendamento' : 'tarefa', { title: entry.scheduleId ? `Agendamento concluído: ${title}` : 'Tarefa concluída', body: entry.scheduleId ? clean.slice(0, 180) : title, level: 'success', link: { view: 'chat', conversationId: conv.id } });
+    if (status === 'success') this.notify.add(entry.scheduleId ? 'agendamento' : 'tarefa', { title: entry.scheduleId ? `Agendamento concluído: ${title}` : handoff ? `Pronto para seguir no projeto ${handoff.name}` : 'Tarefa concluída', body: entry.scheduleId ? clean.slice(0, 180) : title, level: 'success', link: { view: 'chat', conversationId: conv.id } });
     else if (status === 'waiting_answer') this.notify.add('tarefa', { title: questions.length === 1 ? 'O Claude tem uma pergunta para você' : `O Claude tem ${questions.length} perguntas para você`, body: questions.map((q) => q.title).join(' · ').slice(0, 200), level: 'warn', link: { view: 'chat', conversationId: conv.id } });
     else if (status === 'waiting_permission') this.notify.add('tarefa', { title: 'O Claude aguarda sua autorização', body: denials.map((d) => `${d.tool} ${d.target}`).join(' · ').slice(0, 200), level: 'warn', link: { view: 'chat', conversationId: conv.id } });
     else if (status === 'error') {
@@ -623,16 +653,66 @@ class Runner extends EventEmitter {
     return lines.join('\n\n').slice(0, 5000);
   }
 
-  // Abre conversa nova levando um resumo local (sem IA) da anterior.
-  continueFresh(conversationId) {
+  // Abre conversa nova levando um resumo local (sem IA) da anterior; com `projectId`, num outro projeto.
+  continueFresh(conversationId, projectId = null) {
     const conv = this.conversation(conversationId);
     if (!conv) throw new Error('Conversa não encontrada');
     const carry = this.buildCarry(conversationId);
-    const fresh = this.createConversation(conv.project_id, `${conv.title.replace(/ \(continuação\)$/, '')} (continuação)`);
+    const moving = projectId && projectId !== conv.project_id;
+    const base = conv.title.replace(/ \(continuação\)$/, '');
+    const fresh = this.createConversation(moving ? projectId : conv.project_id, moving ? base : `${base} (continuação)`);
     this.db.run('UPDATE conversations SET carry = ? WHERE id = ?', carry, fresh.id);
-    this.addMessage(fresh.id, 'local', `Continuação de "${conv.title}". O resumo abaixo vai junto com a primeira mensagem (montado localmente, sem custo).\n\n${carry}`, { carry: true, from: conversationId });
+    this.addMessage(fresh.id, 'local', `${moving ? 'Veio da conversa livre' : 'Continuação de'} "${conv.title}". O resumo abaixo vai junto com a primeira mensagem (montado localmente, sem custo).\n\n${carry}`, { carry: true, from: conversationId });
     return this.conversation(fresh.id);
+  }
+
+  // Proposta de projeto vinda da conversa livre: "continuar" só vale para um projeto que existe.
+  checkHandoff(plan) {
+    if (!plan) return null;
+    if (plan.action === 'novo') return plan;
+    const target = this.projects.get(plan.projectId);
+    return target && !target.general ? { ...plan, name: target.name } : null;
+  }
+
+  // Leva a conversa livre para um projeto e continua lá, com o resumo dela. O destino vem da proposta do Claude
+  // (messageId), de um projeto escolhido (projectId) ou de uma pasta escolhida no diálogo do Windows (dir).
+  async handoff(conversationId, { messageId = null, projectId = null, dir = null } = {}) {
+    const conv = this.conversation(conversationId);
+    if (!conv) throw new Error('Conversa não encontrada');
+    const from = this.projects.get(conv.project_id);
+    if (!from || !from.general) throw new Error('Só a conversa livre vai para um projeto.');
+    if (this.isRunning(conv.id)) throw new Error('Espere o Claude terminar para levar a conversa.');
+    let msg = null; let plan = null;
+    if (messageId) {
+      msg = this.db.get("SELECT id, meta FROM messages WHERE id = ? AND conversation_id = ? AND role = 'assistant'", messageId, conv.id);
+      plan = msg && safeJson(msg.meta, {}).handoff;
+      if (!plan) throw new Error('Esta sugestão de projeto não existe mais.');
+      if (plan.done) return { ...plan.done, already: true };
+    }
+    let target; let created = false;
+    if (projectId) target = this.projects.get(projectId);
+    else if (dir) ({ project: target, created } = this.projects.openAt(dir, plan && plan.action === 'novo' ? plan.name : null));
+    else if (plan && plan.action === 'continuar') target = this.projects.get(plan.projectId);
+    else if (plan && plan.action === 'novo') ({ project: target, created } = this.projects.openAt(this.projects.checkNewPath(plan.path), plan.name));
+    if (!target || target.general) throw new Error('Projeto não encontrado.');
+    if (!target.exists) throw new Error(`A pasta do projeto não existe mais: ${target.path}`);
+
+    const fresh = this.continueFresh(conv.id, target.id);
+    const done = { projectId: target.id, conversationId: fresh.id, name: target.name };
+    if (msg) { const meta = safeJson(msg.meta, {}); this.db.run('UPDATE messages SET meta = ? WHERE id = ?', JSON.stringify({ ...meta, handoff: { ...meta.handoff, done } }), msg.id); }
+    this.addMessage(conv.id, 'local', `Continua no projeto **${target.name}**, com o resumo desta conversa.`, { handoff: done });
+    this.projects.setActive(target.id);
+    // O pedido escrito também escolhe o modelo: vai o resumo combinado (ou o último pedido), não só "continue".
+    const lastAsk = this.db.get("SELECT content FROM messages WHERE conversation_id = ? AND role = 'user' ORDER BY id DESC LIMIT 1", conv.id);
+    const what = (plan && plan.summary) || (lastAsk ? lastAsk.content.replace(/\s+/g, ' ').slice(0, 600) : '');
+    try {
+      const started = await this.start({ projectId: target.id, conversationId: fresh.id, displayPrompt: 'Continuar o que foi combinado na conversa livre',
+        prompt: `Continue neste projeto o que combinamos na conversa livre (resumo acima)${what ? `: ${what}` : '.'}\nNão repita perguntas já respondidas lá.` });
+      return { ...done, runId: started.runId, created };
+    } catch (e) {
+      return { ...done, created, error: e.message }; // a conversa já está no projeto: dá para seguir escrevendo lá
+    }
   }
 }
 
-module.exports = { Runner, explainFailure, buildStaticPrompt, buildContext, shouldStartFresh, keepWarmModel, ruleForDenial, describeDenial, TOOL_PROFILES, PERMISSION_MODES };
+module.exports = { Runner, explainFailure, buildStaticPrompt, buildContext, buildGeneralContext, shouldStartFresh, keepWarmModel, ruleForDenial, describeDenial, TOOL_PROFILES, PERMISSION_MODES };

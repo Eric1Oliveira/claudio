@@ -2,8 +2,12 @@
 // Projetos: cadastro, diretórios autorizados e leitura local (sem IA) da estrutura e das tecnologias.
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { nowIso, safeJson } = require('../util');
+
+const GENERAL = 'geral';
+const GENERAL_NAME = 'Conversa livre';
 
 const IGNORE = new Set(['node_modules', '.git', 'dist', 'build', 'out', '.next', '.nuxt', '.venv', 'venv', 'env', '__pycache__',
   '.cache', 'coverage', '.idea', '.vscode', 'target', 'bin', 'obj', '.turbo', '.parcel-cache', '.pytest_cache', '.mypy_cache',
@@ -82,15 +86,60 @@ class Projects {
       c.id AS last_conversation_id, c.title AS last_conversation_title, c.updated_at AS last_conversation_at,
       (SELECT status FROM runs r WHERE r.conversation_id = c.id ORDER BY r.id DESC LIMIT 1) AS last_conversation_status
       FROM projects p LEFT JOIN conversations c ON c.id = (SELECT id FROM conversations WHERE project_id = p.id AND archived = 0 AND kind != 'agendada' ORDER BY updated_at DESC, id DESC LIMIT 1)
-      ORDER BY COALESCE(p.last_opened_at, p.created_at) DESC`).map(this.hydrate);
+      ORDER BY p.kind = '${GENERAL}' DESC, COALESCE(p.last_opened_at, p.created_at) DESC`).map(this.hydrate);
   }
 
   hydrate(p) {
     if (!p) return p;
-    return { ...p, extra_dirs: safeJson(p.extra_dirs, []), allowed_tools: safeJson(p.allowed_tools, []), skills: safeJson(p.skills, []), model_rules: safeJson(p.model_rules, []), exists: isDir(p.path) };
+    return { ...p, extra_dirs: safeJson(p.extra_dirs, []), allowed_tools: safeJson(p.allowed_tools, []), skills: safeJson(p.skills, []), model_rules: safeJson(p.model_rules, []), exists: isDir(p.path), general: p.kind === GENERAL };
   }
 
   get(id) { return this.hydrate(this.db.get('SELECT * FROM projects WHERE id = ?', id)); }
+
+  // Conversa livre: um projeto fixo, sem pasta de código, para falar de qualquer coisa. Criado na primeira abertura;
+  // se a pasta dele sumiu (backup de outro PC), volta para `dir`.
+  ensureGeneral(dir) {
+    const full = normPath(dir);
+    const row = this.db.get('SELECT id, path FROM projects WHERE kind = ?', GENERAL);
+    if (row) {
+      if (!isDir(row.path)) {
+        try { fs.mkdirSync(row.path, { recursive: true }); } catch { fs.mkdirSync(full, { recursive: true }); this.db.run('UPDATE projects SET path = ? WHERE id = ?', full, row.id); }
+      }
+      return this.get(row.id);
+    }
+    fs.mkdirSync(full, { recursive: true });
+    const dup = this.db.get('SELECT id FROM projects WHERE lower(path) = lower(?)', full);
+    if (dup) { this.db.run('UPDATE projects SET kind = ? WHERE id = ?', GENERAL, dup.id); return this.get(dup.id); }
+    const now = nowIso();
+    return this.get(this.db.insert('INSERT INTO projects(name, path, kind, created_at, updated_at) VALUES(?, ?, ?, ?, ?)', GENERAL_NAME, full, GENERAL, now, now));
+  }
+
+  // Onde os projetos novos costumam ficar: a pasta que mais tem projetos cadastrados.
+  newProjectRoot() {
+    const count = new Map();
+    for (const r of this.db.all('SELECT path FROM projects WHERE kind != ?', GENERAL)) { const dir = path.dirname(r.path); count.set(dir, (count.get(dir) || 0) + 1); }
+    const best = [...count.entries()].sort((a, b) => b[1] - a[1])[0];
+    return best ? best[0] : path.join(os.homedir(), 'Projetos');
+  }
+
+  // Pasta de projeto novo proposta pelo Claude: só dentro da pasta do usuário ou onde já há projetos, nunca na raiz delas.
+  checkNewPath(dir) {
+    const s = String(dir || '').trim();
+    if (!s || !path.isAbsolute(s)) throw new Error('O Claude não indicou uma pasta válida para o projeto. Escolha a pasta.');
+    const full = normPath(s);
+    const roots = [os.homedir(), ...this.db.all('SELECT path FROM projects WHERE kind != ?', GENERAL).map((r) => path.dirname(r.path))];
+    if (!roots.some((r) => isInside(full, r) && normPath(r).toLowerCase() !== full.toLowerCase())) throw new Error(`O CLAUDIO só cria projetos dentro da sua pasta de usuário ou ao lado dos projetos que já existem. Escolha a pasta para "${full}".`);
+    return full;
+  }
+
+  // Projeto na pasta (cria a pasta se faltar). Se ela já está cadastrada, devolve o cadastro.
+  openAt(dir, name) {
+    const full = normPath(dir);
+    const dup = this.db.get('SELECT id FROM projects WHERE lower(path) = lower(?)', full);
+    if (dup) return { project: this.get(dup.id), created: false };
+    try { fs.mkdirSync(full, { recursive: true }); } catch (e) { throw new Error(`Não deu para criar a pasta ${full}: ${e.code === 'EEXIST' ? 'já existe um arquivo com esse nome' : e.message}`); }
+    return { project: this.add(full, name), created: true };
+  }
 
   active() {
     const id = this.settings.get('app.activeProjectId');
@@ -172,6 +221,8 @@ class Projects {
   }
 
   remove(id) {
+    const p = this.get(id);
+    if (p && p.general) throw new Error('A conversa livre não pode ser removida. Dá para arquivar ou apagar as conversas dela.');
     this.db.run('DELETE FROM projects WHERE id = ?', id);
     if (this.settings.get('app.activeProjectId') === id) {
       const next = this.db.get('SELECT id FROM projects ORDER BY last_opened_at DESC LIMIT 1');
@@ -220,4 +271,4 @@ class Projects {
   }
 }
 
-module.exports = { Projects, scanStructure, detectStack, isInside, normPath, isDir };
+module.exports = { Projects, scanStructure, detectStack, isInside, normPath, isDir, GENERAL };

@@ -92,7 +92,7 @@ function renderProjectSwitch() {
 function openProjectMenu() {
   const anchor = document.getElementById('projectSwitch');
   const when = (p) => (p.last_conversation_at ? `Última conversa ${fmt.rel(p.last_conversation_at)}` : 'Nenhuma conversa ainda');
-  menu(anchor, [...state.projects.map((p) => ({ label: p.name, sub: p.exists ? when(p) : 'A pasta não foi encontrada', checked: p.id === state.activeProjectId, onClick: () => setActive(p.id) })),
+  menu(anchor, [...state.projects.map((p) => ({ label: p.name, sub: p.general ? 'Sem projeto: peça qualquer coisa' : p.exists ? when(p) : 'A pasta não foi encontrada', checked: p.id === state.activeProjectId, onClick: () => setActive(p.id) })),
     state.projects.length ? { sep: true } : { header: 'Nenhum projeto ainda' },
     ...(remote ? [] : [{ label: 'Adicionar projeto…', icon: 'plus', onClick: addProject }]), { label: 'Ver todos os projetos', icon: 'folder', onClick: () => go('projetos') }], { width: 340 });
 }
@@ -273,7 +273,7 @@ async function boot() {
   if (!location.hash && remote) location.hash = '#/overview';
   if (!location.hash) {
     const last = state.settings['update.lastRoute'];
-    location.hash = !state.projects.length && !state.settings['ui.onboarded'] ? '#/bemvindo' : last && /^#\/[\w-]+/.test(last) && !last.startsWith('#/bemvindo') ? last : '#/overview';
+    location.hash = !state.projects.some((p) => !p.general) && !state.settings['ui.onboarded'] ? '#/bemvindo' : last && /^#\/[\w-]+/.test(last) && !last.startsWith('#/bemvindo') ? last : '#/overview';
   }
   await route();
 }

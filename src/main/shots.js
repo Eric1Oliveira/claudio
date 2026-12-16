@@ -59,6 +59,15 @@ function seed(svc) {
   const second = db.insert('INSERT INTO projects(name, path, created_at, updated_at) VALUES(?, ?, ?, ?)', 'Loja da Ana', path.join(root, 'tools'), new Date().toISOString(), new Date().toISOString());
   const shop = runner.createConversation(second, 'Criar a página de produtos');
   db.run("UPDATE conversations SET updated_at = ? WHERE id = ?", new Date(Date.now() - 3 * 86400000).toISOString(), shop.id);
+  const free = projects.list().find((x) => x.general);
+  if (free) {
+    const chat = runner.createConversation(free.id, 'Controle de estoque da loja');
+    runner.addMessage(chat.id, 'user', 'Quero um app para controlar o estoque da loja: produtos, entradas e saídas.', { route: { model: 'sonnet', effort: 'medium', level: 'comum', reason: 'Sonnet · esforço médio' } });
+    runner.addMessage(chat.id, 'assistant', 'Dá para fazer um app de desktop simples, que roda sem internet. Como é um projeto novo, ele ganha a pasta dele e eu sigo lá com o que combinamos.', {
+      status: 'success', model: 'claude-sonnet-4-6', durationMs: 8200, usage: { input: 6, output: 240, cacheCreate: 14000, cacheRead: 0, ttl1h: true },
+      handoff: { action: 'novo', name: 'Controle de Estoque', path: path.join(path.dirname(root), 'controle-estoque'), summary: 'App de desktop para cadastrar produtos, registrar entradas e saídas e avisar quando o estoque baixar.' },
+    });
+  }
   projects.setActive(p.id);
   scheduler.save({ name: 'Pendências da manhã', action: 'claude', project_id: p.id, prompt: 'Liste as pendências do cérebro e sugira a próxima tarefa, sem alterar nada.', recurrence: 'weekdays', time: '08:00', model: 'auto' });
   scheduler.save({ name: 'Relatório do dia', action: 'relatorio_dia', recurrence: 'daily', time: '18:30' });
@@ -87,7 +96,7 @@ async function run({ win, dir, svc, app }) {
   let i = 0;
   for (const v of views) {
     const named = (t) => (svc.db.get('SELECT id FROM conversations WHERE title LIKE ?', `${t}%`) || {}).id;
-    const hash = v === 'chat' && conv ? `#/chat?c=${conv.id}` : v === 'pausada' ? `#/chat?c=${named('Revisar')}` : v === 'erro' ? `#/chat?c=${named('Publicar')}` : v === 'novo' ? '#/chat?novo=1' : `#/${v}`;
+    const hash = v === 'chat' && conv ? `#/chat?c=${conv.id}` : v === 'pausada' ? `#/chat?c=${named('Revisar')}` : v === 'erro' ? `#/chat?c=${named('Publicar')}` : v === 'livre' ? `#/chat?c=${named('Controle de estoque')}` : v === 'novo' ? '#/chat?novo=1' : `#/${v}`;
     try {
       await win.webContents.executeJavaScript(`location.hash = ${JSON.stringify(hash)}`);
       await wait(1400);

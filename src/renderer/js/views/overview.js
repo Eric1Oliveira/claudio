@@ -39,9 +39,9 @@ export default async function home(root) {
     const active = p.id === state.activeProjectId; const id = p.last_conversation_id;
     return h('div', { class: ['home-project', active && 'active'] },
       h('button', { class: 'hp-main', title: active ? 'Projeto aberto' : 'Abrir este projeto', onclick: () => (active ? go('projetos', { p: p.id }) : setActive(p.id)) },
-        h('span', { class: 'row' }, icon('folder'), h('b', { class: 'grow ellipsis' }, p.name), active ? h('span', { class: 'badge brass' }, 'aberto') : !p.exists ? h('span', { class: 'badge err' }, 'pasta sumiu') : null),
-        h('span', { class: 'hp-last ellipsis' }, id ? p.last_conversation_title : 'Nenhuma conversa ainda'),
-        h('span', { class: 'row muted small' }, id ? fmt.rel(p.last_conversation_at) : p.stack || '', id ? convStatus(p, { running: running().has(id), quiet: true }) : null)),
+        h('span', { class: 'row' }, icon(p.general ? 'chat' : 'folder'), h('b', { class: 'grow ellipsis' }, p.name), active ? h('span', { class: 'badge brass' }, 'aberto') : !p.exists ? h('span', { class: 'badge err' }, 'pasta sumiu') : null),
+        h('span', { class: 'hp-last ellipsis' }, id ? p.last_conversation_title : p.general ? 'Peça qualquer coisa, sem projeto' : 'Nenhuma conversa ainda'),
+        h('span', { class: 'row muted small' }, id ? fmt.rel(p.last_conversation_at) : p.general ? '' : p.stack || '', id ? convStatus(p, { running: running().has(id), quiet: true }) : null)),
       id ? h('button', { class: 'hp-go', title: `Continuar: ${p.last_conversation_title}`, onclick: () => open(id) }, 'Continuar', icon('chevron-right', 'i-sm'))
         : h('button', { class: 'hp-go', onclick: async () => { if (!active) await setActive(p.id); go('chat', { novo: '1' }); } }, 'Começar', icon('chevron-right', 'i-sm')));
   }
@@ -53,7 +53,7 @@ export default async function home(root) {
     const [convs, eco, scheds] = await Promise.all([call('conv:list', { projectId: p.id }), call('economy:summary', { days: 30 }), call('schedules:list')]);
     if (mine !== turn) return;
     const chats = convs.filter((c) => c.kind !== 'agendada'); const w = windowSummary(state.window); const s = eco.summary;
-    ta.placeholder = remote ? 'O que você quer fazer?' : `O que você quer fazer em ${p.name}?`;
+    ta.placeholder = p.general ? 'Pergunte ou peça qualquer coisa: cuidar do PC, tirar uma dúvida, começar um projeto…' : remote ? 'O que você quer fazer?' : `O que você quer fazer em ${p.name}?`;
     const typing = document.activeElement === ta;
     const next = scheds.find((x) => x.enabled && x.next_run_at); const saved = s.enough && s.percent >= 0.01;
 

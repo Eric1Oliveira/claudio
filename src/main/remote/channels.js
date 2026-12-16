@@ -6,7 +6,7 @@ const ALLOWED = new Set([
   'app:bootstrap', 'app:status', 'update:status', 'claude:check', 'settings:all', 'settings:set',
   'projects:list', 'projects:update', 'projects:remove', 'projects:removeDir', 'projects:toggleEconomy', 'projects:refresh', 'projects:removeTool', 'projects:addTool', 'projects:stats', 'local:action',
   'brain:list', 'brain:get', 'brain:create', 'brain:update', 'brain:remove', 'brain:versions', 'brain:restore', 'brain:merge', 'brain:similar', 'brain:stats', 'brain:backlinks', 'brain:preview',
-  'conv:list', 'conv:recent', 'conv:get', 'conv:messages', 'conv:rename', 'conv:archive', 'conv:remove', 'conv:continueFresh', 'conv:create',
+  'conv:list', 'conv:recent', 'conv:get', 'conv:messages', 'conv:rename', 'conv:archive', 'conv:remove', 'conv:continueFresh', 'conv:create', 'conv:handoff',
   'run:preview', 'run:start', 'run:answer', 'run:resume', 'run:snapshot', 'run:cancel', 'run:authorize', 'run:active', 'run:get',
   'pet:state', 'pet:hello', 'pet:act', 'pet:focus', 'pet:remind', 'pet:forget', 'pet:report',
   'skills:list', 'skills:scan', 'skills:setEnabled', 'packs:list', 'packs:save', 'packs:remove', 'profiles:list', 'profiles:save', 'profiles:remove',
@@ -26,6 +26,7 @@ const cleanSettings = (s) => ({ ...s, 'update.repoToken': '', 'claude.path': '' 
 function check(channel, payload) {
   if (!ALLOWED.has(channel)) throw new Error(PC_ONLY);
   if (channel === 'local:action' && !LOCAL_ACTIONS.has(payload.action)) throw new Error(PC_ONLY);
+  if (channel === 'conv:handoff' && payload.choose) throw new Error(PC_ONLY); // escolher pasta abre diálogo no PC
   if (channel === 'settings:set' && blockedSetting(payload.key)) throw new Error(PC_ONLY);
 }
 

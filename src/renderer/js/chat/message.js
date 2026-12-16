@@ -1,6 +1,6 @@
 // Mensagens prontas da conversa. Números técnicos ficam em "Detalhes"; na frente vai só o que ajuda a decidir.
 import { h, icon, btn, fmt } from '../ui.js';
-import { call, go } from '../store.js';
+import { call, go, remote } from '../store.js';
 import { renderMarkdown } from '../markdown.js';
 import { modelLabel } from '../widgets.js';
 
@@ -68,6 +68,24 @@ function permission(meta, last, actions) {
     denials.length ? h('div', { class: 'row-wrap' }, btn('Permitir e continuar', { kind: 'primary', icon: 'play', onClick: () => actions.authorize(chosen(), false) }), btn('Permitir sempre neste projeto', { onClick: () => actions.authorize(chosen(), true) })) : null));
 }
 
+// A conversa livre virou trabalho de projeto: um clique cria a pasta (ou abre o projeto) e continua lá.
+function handoffCard(hd, m, actions) {
+  if (hd.done) {
+    return h('div', { class: 'card' }, icon('folder'), h('div', { class: 'grow' }, h('b', `Continua no projeto ${hd.done.name}`),
+      h('div', { class: 'row-wrap' }, btn('Abrir a conversa no projeto', { icon: 'chevron-right', onClick: () => go('chat', { c: hd.done.conversationId }) }))));
+  }
+  const isNew = hd.action === 'novo';
+  const busy = (fn) => async (e) => { const b = e.currentTarget; b.disabled = true; try { await fn(); } finally { b.disabled = false; } };
+  return h('div', { class: 'card brass' }, icon(isNew ? 'plus' : 'folder'), h('div', { class: 'grow' },
+    h('b', isNew ? `Criar o projeto "${hd.name}"` : `Continuar no projeto ${hd.name}`),
+    hd.summary ? h('p', hd.summary) : null,
+    isNew ? h('p', { class: 'mono small selectable', title: 'Pasta do projeto' }, hd.path) : null,
+    h('p', { class: 'muted small' }, 'O resumo desta conversa vai junto e o Claude segue de onde parou.'),
+    h('div', { class: 'row-wrap' },
+      btn(isNew ? 'Criar e continuar lá' : 'Continuar lá', { kind: 'primary', icon: 'play', onClick: busy(() => actions.handoff({ messageId: m.id })) }),
+      isNew && !remote ? btn('Escolher outra pasta', { icon: 'folder', onClick: busy(() => actions.handoff({ messageId: m.id, choose: true })) }) : null)));
+}
+
 function suggested(list) {
   return h('div', { class: 'suggested' }, h('div', { class: 'row small' }, icon('brain', 'i-sm'), h('b', 'Guardar no cérebro do projeto?'), h('span', { class: 'muted' }, 'O Claude passa a lembrar disto nas próximas conversas.')),
     list.map((s) => {
@@ -99,6 +117,7 @@ export function renderMessage(m, { last, actions, onLink }) {
   return h('article', { class: 'msg assistant' }, head('Claude', m), steps(meta.steps || []),
     m.content ? renderMarkdown(m.content, { onLink }) : null,
     asked && (last || !m.content) ? h('p', { class: 'muted small' }, last ? `${fmt.n(asked, 'pergunta', 'perguntas')} para você, logo abaixo.` : `Fez ${fmt.n(asked, 'pergunta', 'perguntas')} antes de construir.`) : null,
+    meta.handoff ? handoffCard(meta.handoff, m, actions) : null,
     meta.status === 'waiting_permission' ? permission(meta, last, actions) : null,
     meta.status === 'error' ? failure(meta, last, actions) : null,
     meta.status === 'cancelled' ? (last ? pausedCard(actions) : h('p', { class: 'muted small' }, 'Pausada por você.')) : null,

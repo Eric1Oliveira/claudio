@@ -42,11 +42,13 @@ function resultChars(content) {
 }
 
 // ---------- tags <claudio-…> ----------
-// O Claude devolve perguntas e aprendizados em blocos <claudio-pergunta> e <claudio-memoria>. Ele nem sempre acerta
-// o formato (aspas no título, bloco sem fechar, cerca de código em volta), então a leitura tolera esses desvios.
-const OPEN_QUOTED = /<claudio-(pergunta|memoria)(?:\s+([^\n]*?["'”’]))?\s*>/i; // termina na aspa final: o título pode ter ">" ou aspas
-const OPEN_LOOSE = /<claudio-(pergunta|memoria)\b([^>\n]*)>/i;
-const ANY_OPEN = /<claudio-(?:pergunta|memoria)\b/i;
+// O Claude devolve perguntas, aprendizados e a ida para um projeto em blocos <claudio-pergunta>, <claudio-memoria> e
+// <claudio-projeto>. Ele nem sempre acerta o formato (aspas no título, bloco sem fechar, cerca de código em volta,
+// tag que se fecha sozinha), então a leitura tolera esses desvios.
+const OPEN_QUOTED = /<claudio-(pergunta|memoria|projeto)(?:\s+([^\n]*?["'”’]))?\s*>/i; // termina na aspa final: o título pode ter ">" ou aspas
+const OPEN_LOOSE = /<claudio-(pergunta|memoria|projeto)\b([^>\n]*)>/i;
+const ANY_OPEN = /<claudio-(?:pergunta|memoria|projeto)\b/i;
+const SELF_CLOSED = /\/\s*>$/;
 const FENCE = /(^|\n)[ \t]*(`{3,}|~{3,})[^\n]*\n([\s\S]*?)\n[ \t]*\2[ \t]*(?=\n|$)/g;
 
 function matchOpen(text) {
@@ -81,7 +83,8 @@ function scanBlocks(text, onBlock) {
     const close = new RegExp(`</\\s*claudio-${m[1]}\\s*>`, 'i').exec(after);
     const next = after.search(ANY_OPEN);
     let body; let used;
-    if (close && (next < 0 || close.index < next)) { body = after.slice(0, close.index); used = close.index + close[0].length; }
+    if (SELF_CLOSED.test(m[0])) { body = ''; used = 0; }
+    else if (close && (next < 0 || close.index < next)) { body = after.slice(0, close.index); used = close.index + close[0].length; }
     else { const limit = next >= 0 ? next : after.length; used = unclosedLength(after.slice(0, limit)); body = after.slice(0, used); }
     const keep = onBlock(m[1].toLowerCase(), m[2] || '', body);
     if (keep) out += rest.slice(m.index, m.index + m[0].length + used);
@@ -165,6 +168,31 @@ function extractQuestions(text) {
   return { clean, questions: questions.slice(0, MAX_QUESTIONS) };
 }
 
+// Conversa livre que vira trabalho de projeto: <claudio-projeto acao="novo" nome="…" pasta="…">resumo</claudio-projeto>
+// ou <claudio-projeto acao="continuar" id="3">resumo</claudio-projeto>. Vale o último bloco válido.
+function attrOf(attrs, key) {
+  const m = new RegExp(`\\b${key}\\s*=\\s*(?:"([^"]*)"|“([^”]*)”|'([^']*)'|([^\\s"'/>]+))`, 'i').exec(attrs);
+  return m ? unescapeHtml(m[1] ?? m[2] ?? m[3] ?? m[4] ?? '').trim() : '';
+}
+
+function extractHandoff(text) {
+  let handoff = null;
+  const clean = takeBlocks(text, (name, attrs, body) => {
+    if (name !== 'projeto') return true;
+    const id = Number(attrOf(attrs, 'id'));
+    const summary = plain(body).replace(/\s+/g, ' ').slice(0, 300);
+    if (/contin/i.test(attrOf(attrs, 'a[cç][aã]o')) || attrOf(attrs, 'id')) {
+      if (Number.isInteger(id) && id > 0) handoff = { action: 'continuar', projectId: id, summary };
+    } else {
+      const dir = attrOf(attrs, 'pasta').replace(/[\\/]+$/, '').slice(0, 400);
+      const label = plain(attrOf(attrs, 'nome')).slice(0, 80) || dir.split(/[\\/]/).pop();
+      if (dir) handoff = { action: 'novo', name: label, path: dir, summary };
+    }
+    return false;
+  });
+  return { clean, handoff };
+}
+
 const stripTags = (text) => takeBlocks(text, () => false);
 
 // Filtro do texto ao vivo: as tags chegam quebradas em pedaços ("<clau", "dio-pergunta tit…") e não podem piscar na
@@ -192,7 +220,7 @@ class TagStream {
       const maybe = this.prev !== '`' && '<claudio-'.startsWith(head);
       if (maybe) {
         const m = matchOpen(this.buf);
-        if (m && m.index === 0) { this.inside = m[1].toLowerCase(); this.buf = this.buf.slice(m[0].length); continue; }
+        if (m && m.index === 0) { if (!SELF_CLOSED.test(m[0])) this.inside = m[1].toLowerCase(); this.buf = this.buf.slice(m[0].length); continue; }
         if (this.buf.length < 600 && !/\n\s*\n/.test(this.buf)) break; // pode completar no próximo trecho
       }
       emit('<'); this.buf = this.buf.slice(1);
@@ -415,4 +443,4 @@ class LineSplitter {
   flush() { const l = this.buf.trim(); this.buf = ''; if (l) this.onLine(l); }
 }
 
-module.exports = { RunState, LineSplitter, TagStream, describeTool, extractMemories, extractQuestions, stripTags, shortPath, READ_TOOLS, EDIT_TOOLS, EXEC_TOOLS };
+module.exports = { RunState, LineSplitter, TagStream, describeTool, extractMemories, extractQuestions, extractHandoff, stripTags, shortPath, READ_TOOLS, EDIT_TOOLS, EXEC_TOOLS };

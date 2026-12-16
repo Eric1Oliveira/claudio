@@ -39,7 +39,7 @@ export default async function welcome(root) {
   function render() {
     const project = activeProject(); const first = claudeStep();
     const steps = [first,
-      project ? { done: true, title: `Projeto: ${project.name}`, side: btn('Trocar', { size: 'sm', kind: 'ghost', onClick: addProject }) }
+      project ? { done: true, title: project.general ? 'Sem projeto por enquanto: comece pela conversa livre' : `Projeto: ${project.name}`, side: btn(project.general ? 'Escolher pasta' : 'Trocar', { size: 'sm', kind: 'ghost', onClick: addProject }) }
         : { title: 'Escolha a pasta do seu projeto', body: [h('p', 'Pode ser um projeto que já existe ou uma pasta vazia. O Claude só trabalha dentro dela.'), btn('Escolher pasta', { kind: 'primary', icon: 'folder', onClick: addProject })] },
       { title: 'Faça o primeiro pedido', body: [h('p', 'Escreva do seu jeito. Se faltar algo importante, o Claude pergunta e você responde clicando.'), ta, h('div', { class: 'row-wrap' }, btn('Começar', { kind: 'primary', icon: 'send', onClick: start }), h('span', { class: 'muted small' }, 'Você também pode começar sem escrever nada.'))] }];
     const now = steps.findIndex((s) => !s.done);

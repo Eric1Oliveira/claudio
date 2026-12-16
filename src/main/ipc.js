@@ -153,6 +153,14 @@ function createHandlers(ctx) {
     'conv:archive': ({ conversationId, archived }) => { db.run('UPDATE conversations SET archived = ? WHERE id = ?', archived ? 1 : 0, id(conversationId)); return true; },
     'conv:remove': ({ conversationId }) => { if (runner.isRunning(id(conversationId))) throw new Error('Pare a tarefa antes de apagar a conversa.'); db.run('DELETE FROM conversations WHERE id = ?', id(conversationId)); return true; },
     'conv:continueFresh': ({ conversationId }) => runner.continueFresh(id(conversationId)),
+    // Conversa livre → projeto. A pasta de um projeto novo vem da proposta guardada ou do diálogo do Windows, nunca da interface.
+    'conv:handoff': async ({ conversationId, messageId, projectId, choose }) => {
+      const dir = choose ? await dialogs.openDir('Pasta do projeto (pode ser uma pasta vazia)') : null;
+      if (choose && !dir) return null;
+      const r = await runner.handoff(id(conversationId), { messageId: messageId ? id(messageId) : null, projectId: projectId ? id(projectId) : null, dir });
+      if (r.created) skills.scan(projects.list());
+      return r;
+    },
     'conv:create': ({ projectId }) => runner.createConversation(requireProject(projectId).id, 'Nova conversa'),
 
     // Execuções

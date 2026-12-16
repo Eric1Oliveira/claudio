@@ -122,7 +122,7 @@ export default async function chat(root, params) {
     mount(listEl, items.length ? items.map((c) => h('button', { class: 'conv-item', 'aria-selected': String(c.id === convId), title: c.title, onclick: () => go('chat', { c: c.id }) },
       h('div', { class: 'conv-title' }, c.kind === 'agendada' ? icon('clock', 'i-sm') : null, h('span', { class: 'ellipsis' }, c.title)),
       h('div', { class: 'conv-meta' }, h('span', fmt.rel(c.updated_at)), convStatus(c, { running: active.has(c.id), quiet: true }))))
-      : h('p', { class: 'hint', style: { padding: '8px 10px' } }, showArchived ? 'Nenhuma conversa arquivada.' : filter ? 'Nada encontrado.' : 'As conversas deste projeto aparecem aqui.'));
+      : h('p', { class: 'hint', style: { padding: '8px 10px' } }, showArchived ? 'Nenhuma conversa arquivada.' : filter ? 'Nada encontrado.' : project.general ? 'Suas conversas livres aparecem aqui.' : 'As conversas deste projeto aparecem aqui.'));
   }
 
   function cacheInfo() {
@@ -143,16 +143,17 @@ export default async function chat(root, params) {
           long ? h('span', { class: 'attn', title: `Cada mensagem reenvia ${fmt.tokens(conv.last_context_tokens)} tokens de conversa.` }, icon('layers', 'i-sm'), 'Conversa longa') : null)),
       h('div', { class: 'row' },
         long && !remote ? btn('Continuar em conversa nova', { size: 'sm', icon: 'refresh', title: 'Leva um resumo do que foi feito e gasta menos', onClick: continueFresh }) : null,
-        btn('', { kind: 'ghost', size: 'sm', icon: 'more', title: 'Mais ações', onClick: (e) => menu(e.currentTarget, [
+        btn('', { kind: 'ghost', size: 'sm', icon: 'more', title: 'Mais ações', onClick: (e) => { const anchor = e.currentTarget; menu(anchor, [
+          ...(project.general ? [{ label: 'Levar para um projeto', sub: 'Continua lá com o resumo desta conversa', icon: 'folder', onClick: () => pickProject(anchor) }, { sep: true }] : []),
           { label: 'Renomear', icon: 'pencil', onClick: rename },
           { label: 'Continuar em conversa nova', sub: 'Leva um resumo desta, sem gastar', icon: 'refresh', onClick: continueFresh },
           { label: conv.archived ? 'Desarquivar' : 'Arquivar', icon: 'archive', onClick: archive },
           { sep: true },
           { label: 'Apagar conversa', icon: 'trash', onClick: remove },
-        ], { align: 'right' }) })));
+        ], { align: 'right' }); } })));
   }
 
-  const actions = { retry, resume, continueFresh, authorize };
+  const actions = { retry, resume, continueFresh, authorize, handoff };
   const lastSpoken = () => [...messages].reverse().find((m) => m.role !== 'local');
   function messageNode(m) { const el = renderMessage(m, { last: m === lastSpoken() && !live.size, actions, onLink }); nodes.set(m.id, el); return el; }
 
@@ -186,12 +187,18 @@ export default async function chat(root, params) {
   }
 
   function renderStarter() {
-    const items = [['Quero criar ', 'Criar algo novo', 'O Claude pergunta o que importa e depois constrói.'],
+    if (project.general) return starter('Fale de qualquer coisa, sem projeto. Se virar um projeto, o Claude cria a pasta ou segue no projeto certo, levando o que foi combinado.', [
+      ['Avalie meu PC: veja o que está deixando ele lento e se há vírus ou programas suspeitos. Mostre o que encontrou antes de remover qualquer coisa.', 'Cuidar do PC', 'Desempenho, vírus e o que abre junto com o Windows.'],
+      ['Quero criar ', 'Começar um projeto', 'Ele alinha a ideia e cria a pasta do projeto.'],
+      ['Quero continuar ', 'Continuar um projeto', 'Ele acha o projeto certo e segue lá.'],
+      ['Organize minha pasta de Downloads por tipo de arquivo. Mostre o plano antes de mover qualquer coisa.', 'Organizar arquivos', 'Mostra o plano antes de mexer.']]);
+    return starter('Escreva do seu jeito. Se algo importante ficar em aberto, o Claude pergunta antes de construir e você responde clicando.', [['Quero criar ', 'Criar algo novo', 'O Claude pergunta o que importa e depois constrói.'],
       ['Explique como este projeto funciona, em poucos parágrafos.', 'Entender o projeto', 'O que existe e como as partes se ligam.'],
       ['Revise as alterações que ainda não foram salvas no git e aponte problemas.', 'Revisar o que mudou', 'Lê as alterações e aponta o que pode dar errado.'],
-      ['O que ficou pendente neste projeto, segundo o cérebro?', 'Ver o que falta', 'Usa as notas guardadas das conversas anteriores.']];
-    return h('div', { class: 'starter' }, h('h2', 'O que vamos fazer?'),
-      h('p', { class: 'muted' }, 'Escreva do seu jeito. Se algo importante ficar em aberto, o Claude pergunta antes de construir e você responde clicando.'),
+      ['O que ficou pendente neste projeto, segundo o cérebro?', 'Ver o que falta', 'Usa as notas guardadas das conversas anteriores.']]);
+  }
+  function starter(text, items) {
+    return h('div', { class: 'starter' }, h('h2', 'O que vamos fazer?'), h('p', { class: 'muted' }, text),
       h('div', { class: 'starter-list' }, items.map(([t, title, d]) => h('button', { class: 'starter-item', onclick: () => { setText(t); schedulePreview(); ta.focus(); ta.setSelectionRange(t.length, t.length); } }, h('b', title), h('small', d)))));
   }
 
@@ -401,6 +408,24 @@ export default async function chat(root, params) {
     const c = await call('conv:continueFresh', { conversationId: convId });
     go('chat', { c: c.id }); loadList();
     toast('Conversa nova aberta com o resumo da anterior');
+  }
+
+  // Conversa livre → projeto: o Claude já começa lá, com o resumo desta conversa.
+  async function handoff(opt) {
+    try {
+      const r = await call('conv:handoff', { conversationId: convId, ...opt });
+      if (!r) return; // escolha de pasta cancelada
+      await refreshProjects();
+      if (r.error) toast(`A conversa foi para ${r.name}, mas o Claude não começou: ${r.error}`, 'warn', 6000);
+      else toast(r.already ? `Esta conversa já continua em ${r.name}` : r.created ? `Projeto ${r.name} criado. O Claude continua lá.` : `O Claude continua em ${r.name}`);
+      go('chat', { c: r.conversationId });
+    } catch { /* exibido */ }
+  }
+  function pickProject(anchor) {
+    const list = state.projects.filter((p) => !p.general);
+    menu(anchor, [{ header: list.length ? 'Continuar em qual projeto?' : 'Nenhum projeto ainda' },
+      ...list.map((p) => ({ label: p.name, sub: p.path, icon: 'folder', onClick: () => handoff({ projectId: p.id }) })),
+      ...(remote ? [] : [{ sep: true }, { label: 'Projeto novo…', sub: 'Escolha ou crie a pasta dele', icon: 'plus', onClick: () => handoff({ choose: true }) }])], { align: 'right', width: 360 });
   }
 
   // ---------- eventos ao vivo ----------

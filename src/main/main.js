@@ -131,7 +131,7 @@ async function boot() {
   const island = new Island({ db, settings, projects, runner, usage, pet, isFront: () => !!win && !win.isDestroyed() && win.isVisible() && win.isFocused() });
   svc = { ...core, island };
   pet.onEvent = (ev) => { toWindow('pet', ev); island.send('pet', ev); island.push(); };
-  if (!settings.get('ui.onboarded') && projects.list().length) settings.set('ui.onboarded', true); // quem já usa não vê as boas-vindas
+  if (!settings.get('ui.onboarded') && projects.list().some((p) => !p.general)) settings.set('ui.onboarded', true); // quem já usa não vê as boas-vindas
 
   runner.on('event', (ev) => {
     send('run', ev);
@@ -176,7 +176,7 @@ async function boot() {
     onChange: (channel) => {
       // O celular mexeu em algo: a janela e a ilha acompanham.
       if (channel.startsWith('phone:')) toWindow('phone', null);
-      if (channel.startsWith('projects:') && !['projects:list', 'projects:stats'].includes(channel)) toWindow('projects', { activeProjectId: (projects.active() || {}).id || null });
+      if ((channel.startsWith('projects:') && !['projects:list', 'projects:stats'].includes(channel)) || channel === 'conv:handoff') toWindow('projects', { activeProjectId: (projects.active() || {}).id || null });
       if (channel === 'settings:set') send('settings', settings.all());
       if (/^(projects|conv|settings):/.test(channel)) island.push();
     } });

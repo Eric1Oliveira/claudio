@@ -25,6 +25,7 @@ function createCore({ dataDir, app, shell, send, showOs }) {
   const settings = new Settings(db);
   const cli = new ClaudeCli(settings);
   const projects = new Projects(db, settings);
+  try { projects.ensureGeneral(path.join(dataDir, 'geral')); } catch (e) { console.error('Conversa livre indisponível:', e.message); }
   const brain = new Brain(db);
   const skills = new Skills(db);
   const economy = new Economy(db, settings);

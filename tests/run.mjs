@@ -17,7 +17,7 @@ function t(name, fn) {
 function eq(a, b, msg = '') { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${msg} esperado ${JSON.stringify(b)}, veio ${JSON.stringify(a)}`); }
 function ok(v, msg = 'esperado verdadeiro') { if (!v) throw new Error(msg); }
 
-const { RunState, LineSplitter, TagStream, extractMemories, extractQuestions, stripTags, describeTool } = src('claude/stream.js');
+const { RunState, LineSplitter, TagStream, extractMemories, extractQuestions, extractHandoff, stripTags, describeTool } = src('claude/stream.js');
 const { classify, route, localSuggestions } = src('services/router.js');
 const { computeNext } = src('services/scheduler.js');
 const { parseFrontmatter } = src('services/skills.js');
@@ -482,6 +482,68 @@ await ta('texto ao vivo chega agrupado e sem tags', async () => {
   await x.run({ events: [initEv('s5'), ...'Olá mundo <claudio-memoria>x</claudio-memoria>'.split('').map(d), say('Olá mundo'), done('s5')] }, () => x.runner.start({ projectId: pid, prompt: 'oi' }));
   const deltas = x.events.filter((e) => e.type === 'delta'); ok(deltas.length <= 3, `${deltas.length} eventos`); eq(deltas.map((e) => e.text).join('').trim(), 'Olá mundo');
 });
+console.log('conversa livre');
+t('lê a ida para um projeto (novo, existente e tag que se fecha sozinha) e tira do texto', () => {
+  const novo = extractHandoff('Combinado.\n<claudio-projeto acao="novo" nome="Controle de Estoque" pasta="C:\\Users\\x\\Projetos\\estoque\\">App de estoque com **SQLite**</claudio-projeto>');
+  eq(novo.clean, 'Combinado.'); eq(novo.handoff, { action: 'novo', name: 'Controle de Estoque', path: 'C:\\Users\\x\\Projetos\\estoque', summary: 'App de estoque com SQLite' });
+  const cont = extractHandoff('Isso é do CLAUDIO.\n<claudio-projeto ação="continuar" id="7" />\nDepois do clique eu sigo lá.');
+  eq(cont.handoff, { action: 'continuar', projectId: 7, summary: '' }); eq(cont.clean, 'Isso é do CLAUDIO.\n\nDepois do clique eu sigo lá.', 'tag sozinha não engole o texto seguinte');
+  eq(extractHandoff('<claudio-projeto acao="novo" nome="X">sem pasta</claudio-projeto>').handoff, null, 'sem pasta não vale');
+  eq(extractHandoff('<claudio-projeto acao="continuar" id="abc">x</claudio-projeto>').handoff, null, 'id inválido não vale');
+  eq(stripTags('a <claudio-projeto acao="continuar" id="2">b</claudio-projeto> c'), 'a  c');
+  const ts = new TagStream(); let shown = '';
+  for (const ch of 'Vou seguir. <claudio-projeto acao="continuar" id="2"/> Fim.') shown += ts.feed(ch).text;
+  eq(shown, 'Vou seguir.  Fim.', 'ao vivo a tag não pisca');
+});
+t('contexto da conversa livre: lista os projetos, ensina a tag e protege o sistema', () => {
+  const c = buildContext({ project: { name: 'Conversa livre', path: 'C:\\dados\\geral', general: true }, dirs: ['C:\\dados\\geral'], memories: [], skillsHint: '',
+    others: [{ id: 3, name: 'CLAUDIO', path: 'C:\\p\\CLAUDIO', stack: 'Node.js, Electron' }], newRoot: 'C:\\p' });
+  ok(c.startsWith('<claudio-contexto>') && c.includes('id 3: CLAUDIO — C:\\p\\CLAUDIO (Node.js, Electron)'), c);
+  ok(c.includes('acao="continuar" id="ID"') && c.includes('pasta="C:\\p\\nome-do-projeto"'), 'as duas formas da tag');
+  ok(c.includes('Nunca desative o antivírus') && c.includes('pergunte no formato de pergunta de alinhamento'), 'mexer no sistema só com escolha do usuário');
+  ok(!c.includes('Trabalhe apenas no diretório principal'), 'sem a regra de pasta única dos projetos');
+});
+const generalOf = (d, s) => { const pr = new Projects(d, s); return { pr, g: pr.ensureGeneral(path.join(tmp, 'geral')) }; };
+t('conversa livre: criada uma vez, sempre primeira, não sai e só cria projeto em pasta segura', () => {
+  const { pr, g } = generalOf(db, settings);
+  ok(g.general && fs.existsSync(g.path)); eq(pr.ensureGeneral(path.join(tmp, 'outra')).id, g.id, 'não duplica');
+  eq(pr.list()[0].id, g.id);
+  let err = ''; try { pr.remove(g.id); } catch (e) { err = e.message; } ok(/não pode ser removida/.test(err));
+  eq(pr.newProjectRoot(), path.dirname(tmp), 'ao lado dos projetos que já existem');
+  eq(pr.checkNewPath(path.join(tmp, 'app-novo')), path.join(tmp, 'app-novo'));
+  for (const bad of ['', 'relativo\\app', 'C:\\Windows\\System32\\app', os.homedir()]) { let e = null; try { pr.checkNewPath(bad); } catch (x) { e = x; } ok(e, `recusa ${bad || '(vazio)'}`); }
+  const made = pr.openAt(path.join(tmp, 'app-novo'), 'App Novo'); ok(made.created && fs.existsSync(made.project.path)); eq(made.project.name, 'App Novo');
+  eq(pr.openAt(path.join(tmp, 'app-novo'), 'Outro nome').project.id, made.project.id, 'pasta já cadastrada reaproveita o projeto');
+});
+await ta('conversa livre propõe projeto novo → um clique cria a pasta e continua lá com o resumo', async () => {
+  const x = harness(); const { g } = generalOf(db, settings); let cid;
+  const dir = path.join(tmp, 'estoque');
+  const said = `Pela conversa, é um app novo.\n<claudio-projeto acao="novo" nome="Estoque" pasta="${dir}">App de estoque para a loja</claudio-projeto>`;
+  const f = await x.run({ events: [initEv('g1'), say(said), done('g1')] }, async () => { cid = (await x.runner.start({ projectId: g.id, prompt: 'quero um app para controlar o estoque da loja' })).conversationId; });
+  eq(f.status, 'success');
+  ok(x.calls[0].input.includes('Modo: conversa livre') && x.calls[0].input.includes(`id ${pid}: Teste`), 'contexto livre com a lista de projetos');
+  const a = lastMsg(cid, 'assistant'); eq(a.content, 'Pela conversa, é um app novo.'); eq(a.meta.handoff.path, dir);
+  ok(x.notes.some((n) => n.title === 'Pronto para seguir no projeto Estoque'));
+  const r = await x.run({ events: [initEv('p1'), say('Comecei.'), done('p1')] }, async () => { Object.assign(x, { r: await x.runner.handoff(cid, { messageId: a.id }) }); });
+  eq(r.status, 'success'); ok(x.r.created && fs.existsSync(dir), 'pasta criada');
+  const moved = x.runner.conversation(x.r.conversationId); const target = x.runner.projects.get(moved.project_id);
+  eq([target.name, target.path, target.general], ['Estoque', dir, false]); eq(settings.get('app.activeProjectId'), target.id);
+  const sent = x.calls[1].input; ok(sent.includes('quero um app para controlar o estoque') && sent.includes('App de estoque para a loja') && sent.includes('Projeto ativo: Estoque'), sent);
+  eq(lastMsg(cid, 'assistant').meta.handoff.done.conversationId, x.r.conversationId, 'cartão vira "continua no projeto"');
+  eq((await x.runner.handoff(cid, { messageId: a.id })).already, true, 'clique duplo não cria outra');
+  let err = ''; try { await x.runner.handoff(x.r.conversationId, { projectId: pid }); } catch (e) { err = e.message; } ok(/Só a conversa livre/.test(err), 'conversa de projeto não muda de projeto');
+});
+await ta('continuar em projeto existente: só vale id que existe; conversa de projeto ignora a tag', async () => {
+  const x = harness(); const { g } = generalOf(db, settings); let cid;
+  await x.run({ events: [initEv('g2'), say(`É do projeto Teste.\n<claudio-projeto acao="continuar" id="${pid}">Corrigir o login</claudio-projeto>`), done('g2')] }, async () => { cid = (await x.runner.start({ projectId: g.id, prompt: 'o login do Teste quebrou' })).conversationId; });
+  eq(lastMsg(cid, 'assistant').meta.handoff, { action: 'continuar', projectId: pid, summary: 'Corrigir o login', name: 'Teste' });
+  let c2;
+  await x.run({ events: [initEv('g3'), say('Hm.\n<claudio-projeto acao="continuar" id="99999">x</claudio-projeto>'), done('g3')] }, async () => { c2 = (await x.runner.start({ projectId: g.id, prompt: 'e o outro?' })).conversationId; });
+  eq(lastMsg(c2, 'assistant').meta.handoff, undefined, 'projeto inexistente não vira botão');
+  let c3;
+  await x.run({ events: [initEv('p3'), say('Feito.\n<claudio-projeto acao="continuar" id="1">x</claudio-projeto>'), done('p3')] }, async () => { c3 = (await x.runner.start({ projectId: pid, prompt: 'ajuste' })).conversationId; });
+  const m = lastMsg(c3, 'assistant'); eq([m.content, m.meta.handoff], ['Feito.', undefined]);
+});
 t('falhas viram português claro com o botão certo', () => {
   for (const [txt, kind] of [['Not logged in · Please run /login', 'login'], ["You've hit your session limit", 'limite'], ['API Error: 529 overloaded_error', 'servidor'], ['getaddrinfo ENOTFOUND api.anthropic.com', 'conexao'], ['Prompt is too long', 'conversa_longa'], ['xyz', 'outro']]) eq(explainFailure(txt, 1).kind, kind, txt);
   eq(explainFailure('erro ao criar a tela de login', 1).kind, 'outro', 'falar de login não é falha de login');
@@ -564,7 +626,8 @@ console.log('celular');
     const no = (c, p = {}) => { let e = null; try { channels.check(c, p); } catch (x) { e = x; } ok(e, `${c} devia ser recusado`); };
     for (const c of ['remote:status', 'remote:pair', 'remote:prepare', 'claude:pickExecutable', 'projects:add', 'projects:changePath', 'backup:restore', 'data:import', 'data:export', 'update:install', 'app:openExternal', 'app:openDataDir', 'constructor', '__proto__', 'nada:existe']) no(c);
     for (const key of ['claude.path', 'claude.blockPaidApi', 'claude.globalDirs', 'update.repoOwner', 'update.repoToken', 'general.startWithWindows', 'island.enabled']) no('settings:set', { key });
-    no('local:action', { action: 'open-folder' }); no('local:action', { action: 'open-vscode' });
+    no('local:action', { action: 'open-folder' }); no('local:action', { action: 'open-vscode' }); no('conv:handoff', { choose: true });
+    channels.check('conv:handoff', { conversationId: 1, messageId: 2 });
     channels.check('run:answer', {}); channels.check('settings:set', { key: 'ui.theme' }); channels.check('local:action', { action: 'git-status' });
     const seen = channels.clean('app:bootstrap', { settings: { 'update.repoToken': 'ghp_segredo', 'claude.path': 'C:\\x', 'ui.theme': 'claro' } }).settings; ok(!JSON.stringify(seen).includes('segredo')); eq(seen['ui.theme'], 'claro');
     const main = fs.readFileSync(path.join(here, '..', 'src', 'main', 'ipc.js'), 'utf8'); for (const c of channels.ALLOWED) ok(main.includes(`'${c}'`), `${c} não existe mais no app`);

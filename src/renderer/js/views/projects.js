@@ -122,7 +122,7 @@ export default async function projects(root, params) {
           h('dt', 'Equivalente em API'), h('dd', { class: 'num' }, fmt.usd(stats.cost)),
           h('dt', 'Última tarefa'), h('dd', stats.last ? fmt.dt(stats.last) : '—'))),
 
-      h('section', { class: 'section danger-zone' }, eyebrow('Remover'),
+      p.general ? null : h('section', { class: 'section danger-zone' }, eyebrow('Remover'),
         h('div', { class: 'row' }, h('p', { class: 'hint grow', style: { margin: 0 } }, 'Tira o projeto do CLAUDIO junto com o cérebro, as conversas e os agendamentos dele. A pasta e os arquivos no disco não são tocados.'),
           btn('Remover projeto', { kind: 'danger', icon: 'trash', onClick: async () => {
             if (!(await confirmDialog({ title: `Remover "${p.name}"?`, message: 'O cérebro, as conversas e os agendamentos deste projeto serão apagados do CLAUDIO. Os arquivos no disco continuam intactos. Um backup automático é feito todo dia em Configurações › Backup.', confirmLabel: 'Remover', danger: true }))) return;

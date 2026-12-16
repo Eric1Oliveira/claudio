@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const { DatabaseSync, backup: sqliteBackup } = require('node:sqlite');
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 const MIGRATIONS = {
   1: `
@@ -260,6 +260,10 @@ const MIGRATIONS = {
   `,
   // As listas de conversas buscam a última execução de cada uma.
   3: 'CREATE INDEX IF NOT EXISTS idx_runs_conv ON runs(conversation_id, id);',
+  // A conversa livre mora num projeto fixo ('geral'); os demais são pastas do usuário.
+  4: (db) => {
+    if (!db.prepare('PRAGMA table_info(projects)').all().some((c) => c.name === 'kind')) db.exec("ALTER TABLE projects ADD COLUMN kind TEXT NOT NULL DEFAULT 'projeto';");
+  },
 };
 
 class Db {
@@ -287,7 +291,8 @@ class Db {
     const current = this.db.prepare('PRAGMA user_version').get().user_version;
     for (let v = current + 1; v <= SCHEMA_VERSION; v++) {
       this.tx(() => {
-        this.db.exec(MIGRATIONS[v]);
+        const m = MIGRATIONS[v];
+        if (typeof m === 'function') m(this.db); else this.db.exec(m);
         this.db.exec(`PRAGMA user_version = ${v}`);
       });
     }

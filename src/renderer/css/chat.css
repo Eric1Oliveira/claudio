@@ -78,6 +78,7 @@ kbd { display: inline-grid; place-items: center; min-width: 20px; height: 20px; 
 .card .row-wrap { margin-top: 12px; }
 .card.err { background: var(--err-soft); } .card.err > .i { color: var(--err); }
 .card.warn { background: var(--warn-soft); } .card.warn > .i { color: var(--warn); }
+.card.brass { background: var(--brass-soft); box-shadow: inset 0 0 0 1px var(--brass-line); } .card.brass > .i { color: var(--brass); }
 .perm-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
 .perm-item { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12.5px; }
 .perm-item input { accent-color: var(--brass); }
